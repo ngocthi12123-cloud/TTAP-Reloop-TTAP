@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="vi"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';script-src 'unsafe-inline';base-uri 'none';form-action 'none'">
+<title>TTAP · Đưa bản học tập lên web</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5f8f5;color:#162e29;font:16px/1.62 "Segoe UI",system-ui,sans-serif}
+main{width:min(100% - 32px,800px);margin:auto;padding:36px 0 55px}
+header,nav,.line{display:flex;gap:12px;align-items:center;flex-wrap:wrap}header{color:#09724e;font-weight:700}
+.logo{background:#0d7854;color:white;font-size:25px;line-height:42px;width:42px;text-align:center;border-radius:13px;font-weight:900}
+header b{font-size:23px;color:#133d33;letter-spacing:-.8px}header em{margin-left:auto;color:#4b665c;font-weight:500;font-style:normal;font-size:14px}
+h1{font-size:clamp(31px,5.5vw,48px);line-height:1.12;color:#0e392e;letter-spacing:-1.6px;margin:40px 0 16px}
+p{margin:12px 0}header+p,.intro{color:#466059;font-size:17px}a{color:#006d51;text-underline-offset:3px}
+nav{margin:25px 0;gap:7px}nav a{border:1px solid #d6e4dd;padding:6px 13px;border-radius:22px;font-size:14px;text-decoration:none;background:white}
+section{scroll-margin:16px;padding:clamp(19px,4vw,34px);margin:18px 0;background:white;border:1px solid #dae5dd;border-radius:21px}
+h2{font-size:24px;letter-spacing:-.55px;line-height:1.27;margin:0 0 20px;color:#133d33}h3{font-size:18px;margin:24px 0 9px}
+.num{display:inline-block;background:#dcf5e8;color:#086c48;font-size:15px;vertical-align:3px;border-radius:10px;padding:7px 11px;margin-right:9px}
+ol,ul{padding-left:22px;margin:8px 0}li{margin:10px 0;padding-left:3px}li::marker{font-weight:700;color:#0b7955}
+.note{border-radius:11px;background:#edf6ef;color:#19503d;padding:13px 17px;margin-top:18px}.warn{background:#fff5df;color:#644716}
+code,.cmd{font:14px/1.6 Consolas,monospace;color:#124d40;background:#edf4f2;border-radius:5px;padding:3px 6px;overflow-wrap:anywhere}
+.line{gap:8px;margin:8px 0}.line label{width:145px;font-weight:600;font-size:15px}.line .cmd{flex:1;min-width:135px;white-space:pre-wrap;padding:9px 11px}
+button{padding:10px 14px;background:#097550;color:white;border:0;border-radius:9px;font:600 14px "Segoe UI",sans-serif;cursor:pointer}button:hover{background:#095b41}
+input{padding:12px;border:1px solid #aac2b6;background:#fff;color:#153e31;min-width:0;width:100%;border-radius:9px;font:16px "Segoe UI",sans-serif}input:focus{outline:2px solid #38a37c}
+output{color:#9c350e;display:block}small,footer{color:#47615a;font-size:14px}footer{padding:8px 3px 22px}
+details{border-top:1px solid #d9e4db;padding:14px 0}summary{cursor:pointer;color:#144f41;font-weight:bold}
+#links a{display:block;overflow-wrap:anywhere;font-weight:600}#links .line{justify-content:space-between}#links .line a{flex:1}#links{margin:15px 0}
+@media(max-width:570px){.line label{width:100%}header em{width:100%;margin:0}.line{margin:15px 0}h2{font-size:22px}main{padding-top:19px}}
+@media print{body{background:white}main{width:100%;padding:0}section{padding:10px;border:0}nav,button,#tools{display:none}h2,h3{break-after:avoid}li,.line{break-inside:avoid}details>*{display:block}}
+</style></head><body><main>
+<header><span class="logo">T</span><b>TTAP</b> / ReLoop <em>3.2.1 · Bản web học tập</em></header>
+<h1>Hai đường dẫn để nộp bài</h1>
+<p class="intro">Làm một lần trên trình duyệt. Khi triển khai xong, giảng viên có thể dùng app khách và app tài xế dù bạn đã tắt laptop. Bạn vẫn dùng được bản cũ trên máy.</p>
+<nav><a href="#git">1 · GitHub</a><a href="#db">2 · Neon</a><a href="#web">3 · Render</a><a href="#tools">4 · Lấy link</a><a href="#test">5 · Chạy thử</a></nav>
+<div class="note"><b>Trước khi bắt đầu</b><br>Giải nén tệp ZIP một lần. Trong thư mục vừa giải nén có <b>TAI-LEN-GITHUB</b> và <b>MA-QR</b>. Bạn không cần chạy lệnh trong VS Code, cài lại app hoặc khởi động MO-TTAP.cmd.</div>
+<section id="git"><h2><span class="num">01</span>Tạo kho mới trên GitHub</h2>
+<ol><li>Đăng nhập <a target="_blank" rel="noopener" href="https://github.com/new">GitHub → New repository</a>. Đặt tên <code>ttap-web-lop</code>, chọn <b>Private</b>. Giữ tùy chọn thêm README ở trạng thái tắt. Bấm <b>Create repository</b>.</li>
+<li>Ở trang kho mới, chọn <b>uploading an existing file</b>. Nếu đã có tệp trong kho, chọn <b>Add file → Upload files</b>.</li>
+<li>Mở thư mục <b>TAI-LEN-GITHUB</b>, chọn cả ba tệp bên trong rồi kéo vào trình duyệt. Bấm <b>Commit changes</b>.</li></ol>
+<div class="note"><b>Kiểm tra ở tab Code</b><br>Bạn phải nhìn thấy ngay <code>package.json</code>, <code>package-lock.json</code> và <code>ttap-web.tar.gz</code>. Giữ nguyên tệp .tar.gz để Render tự giải nén. Đừng kéo cả thư mục cha, tệp ZIP ban đầu hoặc .env lên GitHub.</div>
+<p>Kho mã nguồn bạn đã công khai để nộp bài vẫn giữ nguyên. Kho mới chỉ để chạy bản web. Giảng viên không cần tài khoản GitHub để dùng app.</p></section>
+<section id="db"><h2><span class="num">02</span>Tạo cơ sở dữ liệu riêng trên Neon</h2>
+<ol><li>Vào <a target="_blank" rel="noopener" href="https://console.neon.tech/">Neon Console</a>. Đăng nhập và tạo <b>New project</b> trên gói <b>Free</b>. Đặt tên <code>ttap-lop</code>. Chọn AWS Singapore nếu có, giữ phiên bản PostgreSQL mặc định và tắt Neon Auth nếu được hỏi.</li>
+<li>Mở dự án vừa tạo, bấm <b>Connect</b>. Chọn cơ sở dữ liệu mặc định mới, thường là <code>neondb</code>. Tắt <b>Connection pooling</b>. Chọn chuỗi kết nối <b>Connection string</b> hoặc <b>URI</b>.</li>
+<li>Bấm <b>Copy</b> và giữ tab này để dùng ở bước 3. Chuỗi bắt đầu bằng <code>postgresql://</code> và tên máy chủ không chứa <code>-pooler</code>. Lấy riêng chuỗi kết nối, bỏ lệnh <code>psql</code> và dấu nháy nếu có.</li></ol>
+<div class="note warn">Chuỗi này chứa mật khẩu. Chỉ dán vào <b>DATABASE_URL</b> trong Render. Đừng gửi qua tin nhắn, chụp màn hình hoặc đưa vào báo cáo. Dùng dự án trống để tránh ảnh hưởng dữ liệu khác.</div></section>
+<section id="web"><h2><span class="num">03</span>Chạy ứng dụng trên Render</h2>
+<ol><li>Mở <a target="_blank" rel="noopener" href="https://dashboard.render.com/">Render Dashboard</a>. Đăng nhập và chọn <b>New + → Web Service</b>.</li>
+<li>Ở <b>Git Provider</b>, kết nối GitHub. Nếu được hỏi, cấp quyền riêng cho kho <b>ttap-web-lop</b>. Chọn kho đó và nhánh có ba tệp, thường là <b>main</b>.</li>
+<li>Chọn tên dịch vụ còn trống, ví dụ <code>ttap-lop-nhom07</code>. Chọn vùng <b>Singapore</b> nếu có, chọn <b>Node</b> hoặc <b>Node.js</b> cho Language/Runtime. Để trống <b>Root Directory</b>. Chọn <b>Free</b> ở Instance Type. Nếu chỉ thấy gói trả phí, dừng ở bước này và kiểm tra lại loại dịch vụ.</li></ol>
+<h3>Điền hai ô lệnh trên Render</h3>
+<div class="line"><label>Build Command</label><span id="build" class="cmd">npm ci --omit=dev &amp;&amp; npm run build</span><button data-copy="build">Sao chép</button></div>
+<div class="line"><label>Start Command</label><span id="start" class="cmd">npm start</span><button data-copy="start">Sao chép</button></div>
+<h3>Thêm ba dòng trong Environment Variables</h3>
+<p>Bấm <b>Add Environment Variable</b> cho từng dòng. Cột bên trái là tên viết hoa, cột bên phải là giá trị. Không thêm dấu nháy.</p>
+<ul><li><code>DATABASE_URL</code> dùng chuỗi vừa sao chép từ Neon.</li>
+<li><code>CLASS_CODE</code> dùng mã lớp dài ít nhất 12 ký tự. Chỉ chia sẻ mã này với người dùng thử.</li>
+<li><code>ADMIN_CODE</code> dùng mã khác dài ít nhất 16 ký tự. Giữ riêng cho bạn.</li></ul>
+<p>Mỗi mã cần ít nhất 6 ký tự khác nhau. Bạn có thể dùng trình quản lý mật khẩu để tạo hai chuỗi ngẫu nhiên khác nhau, mỗi chuỗi 20 ký tự, rồi lưu lại.</p>
+<p>Bấm <b>Deploy Web Service</b> hoặc <b>Create Web Service</b>. Đợi trạng thái <b>Live</b>. Mở địa chỉ HTTPS ở đầu trang dịch vụ. Nếu thấy hai nút Khách hàng và Tài xế, bạn đã vào đúng app.</p>
+<div class="note">Lần đầu, máy chủ tự tạo bảng và nạp 25 thùng cùng 21 ngày lịch sử mẫu. Chạy lại với cùng cơ sở dữ liệu sẽ giữ thay đổi. Dữ liệu trên laptop và bản web độc lập.</div>
+</section>
+<section id="tools"><h2><span class="num">04</span>Lấy hai link gửi giảng viên</h2>
+<p>Dán địa chỉ công khai do Render cấp vào ô dưới. Ví dụ định dạng là <code>https://ten-dich-vu.onrender.com</code>. Ô này chỉ ghép đường dẫn ngay trên máy, không gửi thông tin đi và không kiểm tra máy chủ.</p>
+<label for="domain"><b>Địa chỉ dịch vụ trên Render</b></label><input id="domain" type="url" placeholder="https://…onrender.com" autocomplete="off" spellcheck="false">
+<output id="error" aria-live="polite"></output><div id="links" aria-live="polite"></div>
+<p>Gửi hai đường dẫn cùng <b>mã lớp</b> qua kênh riêng. Có thể gửi một link gốc nếu muốn giảng viên tự chọn vai trò. Tránh ghi mã vào kho công khai. Không gửi link quản trị, mã quản trị hoặc chuỗi kết nối Neon.</p>
+<details><summary>Đường dẫn dành riêng cho người quản trị</summary><p>Thêm <code>/quan-tri-ttap</code> hoặc <code>/quan-tri-reloop</code> sau tên miền. Nhập ADMIN_CODE để xem số liệu. Bản học tập chặn các thao tác sửa dữ liệu quản trị.</p></details>
+</section>
+<section id="test"><h2><span class="num">05</span>Thử như người nhận bài</h2>
+<ol><li>Mở link khách ở cửa sổ ẩn danh và link tài xế ở tab khác. Nhập cùng mã lớp. Bạn sẽ thấy <b>Minh Anh</b> và <b>Trần Văn Hùng</b>. Bạn cũng có thể kiểm tra trên điện thoại dùng 4G sau khi đã tắt máy cá nhân.</li>
+<li>Hai vai trò dùng chung dữ liệu. Mỗi lần chỉ nên có một nhóm thực hiện chuyến. Tại app tài xế, bật kết nối và <b>Nhận pin trong ca này</b>.</li>
+<li>Ở app khách, mở ReLoop. Lần đầu cần cấp quyền liên kết và đồng ý điều khoản để gửi pin. Thử đặt <b>TTAP Bike</b> từ Him Lam Phú Đông đến Chợ An Bình. Chọn tiền mặt. Nếu gửi pin, khai báo <b>5 pin AA và 1 pin nút áo</b>.</li>
+<li>Tài xế nhận chuyến và xác nhận đã đến. Khi nhận túi, quét tem chưa dùng trong thư mục <b>MA-QR</b>, ví dụ TAG-0040. Có thể mở ảnh trên thiết bị thứ hai để quét. Hoàn tất chuyến và thử tạo lượt gửi tiếp theo trước khi thả túi cũ.</li>
+<li>Vào ReLoop của tài xế, chọn điểm thả Him Lam và quét mã <b>BIN-TD01</b>. Mở lại ảnh tem túi đã nhận khi app yêu cầu. Thùng ảo ghi nhận khoảng 128 g cho lượt trên. Mỗi tem chỉ dùng một lần.</li></ol>
+<p><b>Vì sao app có thể gợi ý ít hơn 25 thùng?</b> Trong 25 điểm mẫu, thùng Hàng Xanh (BIN-BT07) đã đầy 30 kg nên hệ thống ẩn thùng này. Danh sách gợi ý còn phụ thuộc vị trí, giờ mở cửa và loại pin.</p>
+<div class="note warn"><b>Dùng cho bài học</b><br>Vị trí mặc định cho hai vai trò là Him Lam Phú Đông. Bản này dùng tài khoản mẫu chung, thùng ảo và thanh toán thử. Không nhập dữ liệu cá nhân, gửi giấy tờ hay chuyển tiền thật. Bản đồ và camera còn phụ thuộc mạng và quyền trình duyệt. Tài khoản quản trị và các thao tác nhạy cảm được giới hạn.</div>
+</section>
+<section><h2>Giữ link hoạt động</h2>
+<p>Giữ nguyên dịch vụ Render, tên miền và dự án Neon. Hãy thử mở link vài phút trước khi thuyết trình. Trên gói Free, Render cho dịch vụ nghỉ sau 15 phút không có truy cập. Lần mở lại có thể mất khoảng một phút. Dịch vụ có giới hạn sử dụng, không bảo đảm chạy liên tục.</p>
+<details><summary>Trang hiện lỗi khi triển khai</summary><p>Trong Render, mở <b>Logs</b>. Nếu thiếu package.json, kiểm tra ba tệp nằm ở gốc kho. Nếu không thấy ttap-web.tar.gz, kiểm tra tên tệp và bỏ đuôi tải trùng (1). Nếu báo lỗi Neon, chọn dự án trống, tắt pooling rồi cập nhật lại DATABASE_URL. Dùng <b>Manual Deploy → Deploy latest commit</b> nếu cần. Không xóa cơ sở dữ liệu cũ.</p></details>
+<details><summary>Không vào được app hoặc phiên đã hết</summary><p>Trang kiểm tra là tên miền kèm <code>/health</code>. Khi dịch vụ sẵn sàng sẽ có chữ <code>ok</code> và <code>true</code>. Mở lại <code>/khach</code> hoặc <code>/tai-xe</code> rồi nhập mã lớp. Phiên cổng vào kéo dài khoảng 2 giờ. Nếu đã lộ mã, thay các mã liên quan trong mục Environment rồi triển khai lại. Khi đổi mã, các phiên cũ hết hiệu lực.</p></details>
+<details><summary>Giới hạn miễn phí và quyền riêng tư</summary><p>Render cấp 750 giờ chạy Free cho mỗi workspace trong tháng. Neon áp hạn mức riêng cho lưu trữ, tính toán và truyền dữ liệu. Kiểm tra Usage ở cả hai dịch vụ. Không chọn nâng cấp trả phí hoặc dùng bản này làm hệ thống vận hành thật. Khi chấm bài xong, có thể tạm dừng dịch vụ bằng Suspend trên Render.</p></details>
+</section>
+<footer>Nguồn hướng dẫn · <a href="https://docs.github.com/en/repositories/working-with-files/managing-files/adding-a-file-to-a-repository" target="_blank" rel="noopener">Tải tệp lên GitHub</a> · <a href="https://neon.com/docs/connect/connect-from-any-app" target="_blank" rel="noopener">Kết nối Neon</a> · <a href="https://neon.com/pricing" target="_blank" rel="noopener">Gói Neon</a> · <a href="https://render.com/docs/web-services" target="_blank" rel="noopener">Render Web Service</a> · <a href="https://render.com/docs/free" target="_blank" rel="noopener">Giới hạn Render Free</a></footer>
+</main>
+<script>
+const id=s=>document.getElementById(s);
+document.addEventListener('click',async e=>{
+ const b=e.target.closest('button[data-copy]');if(!b)return;
+ const element=id(b.dataset.copy);const old=b.textContent;
+ try{await navigator.clipboard.writeText(element.textContent);b.textContent='Đã chép'}
+ catch{let r=document.createRange();r.selectNodeContents(element);let s=getSelection();s.removeAllRanges();s.addRange(r);b.textContent='Nhấn Ctrl+C'}
+ setTimeout(()=>b.textContent=old,2300)
+});
+id('domain').addEventListener('input',()=>{
+ id('links').replaceChildren();id('error').textContent='';
+ let s=id('domain').value.trim();if(!s)return;
+ let u;try{u=new URL(s);if(u.protocol!=='https:'||u.port||u.username||u.password||u.search||u.hash||!/^([a-z0-9][a-z0-9-]*)\.onrender\.com$/.test(u.hostname))throw Error()}catch{id('error').textContent='Hãy dán địa chỉ https của ứng dụng có đuôi .onrender.com.';return}
+ for(const [slug,role] of [['khach','Khách hàng'],['tai-xe','Tài xế']]){
+ const row=document.createElement('div');row.className='line';
+ const label=document.createElement('label');label.textContent=role;
+ const a=document.createElement('a');a.href=u.origin+'/'+slug;a.textContent=a.href;a.target='_blank';a.rel='noopener';a.id=slug;
+ const b=document.createElement('button');b.dataset.copy=slug;b.textContent='Sao chép';row.append(label,a,b);id('links').append(row)}
+});
+</script></body></html>

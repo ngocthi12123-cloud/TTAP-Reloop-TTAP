@@ -1,0 +1,32 @@
+﻿TTAP + ReLoop 3.2.1   |   Bản web dành cho lớp
+
+1. Mở MO-HUONG-DAN.html bằng Chrome hoặc Edge. Ở mục 4 có ô ghép hai đường dẫn sau khi Render báo Live.
+2. Tạo kho GitHub mới, chọn Private tại https://github.com/new
+   Tải lên đúng ba tệp trong TAI-LEN-GITHUB, đặt ngay ở gốc kho.
+   Giữ nguyên ttap-web.tar.gz. Không đưa .env hay mã bí mật lên GitHub.
+3. Tạo dự án Free mới ở https://console.neon.tech/
+   Chọn Connect, tắt Connection pooling, sao chép URI PostgreSQL trực tiếp.
+4. Mở https://dashboard.render.com/ → New + → Web Service → chọn kho vừa tạo.
+   Language        Node
+   Instance Type   Free
+   Root Directory  để trống
+   Build Command   npm ci --omit=dev && npm run build
+   Start Command   npm start
+
+   Thêm các biến trong Environment Variables
+   DATABASE_URL    URI ở bước 3
+   CLASS_CODE      mã ngẫu nhiên từ 12 ký tự dùng cho lớp
+   ADMIN_CODE      mã riêng từ 16 ký tự chỉ bạn giữ
+   Dùng hai mã khác nhau. Mỗi mã có tối thiểu 6 ký tự khác nhau.
+5. Bấm Deploy Web Service. Đợi Live rồi lấy địa chỉ https của dịch vụ.
+   Thêm /khach ở cuối cho khách hàng hoặc /tai-xe cho tài xế.
+   Gửi các đường dẫn và mã lớp qua kênh riêng.
+   Không gửi thông tin Neon hoặc mã quản trị.
+   Bản web dùng tài khoản chung, thùng ảo và dữ liệu thử tách biệt với máy cá nhân.
+   Đóng app trên laptop vẫn dùng được nếu Render và Neon còn hoạt động, còn hạn mức.
+   Sau 15 phút không truy cập, lần mở tiếp theo có thể cần chờ khoảng một phút.
+   Khi đã chạy thành công, không cần chạy MO-TTAP.cmd cho hai đường dẫn web.
+
+Gói triển khai đã biên dịch sẵn từ phiên bản 25 thùng, không thay thế kho mã nguồn chính.
+Không dùng cho dịch vụ thật. Địa điểm và số liệu chỉ dùng cho học tập.
+
