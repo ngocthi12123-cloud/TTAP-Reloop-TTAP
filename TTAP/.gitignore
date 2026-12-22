@@ -1,0 +1,17 @@
+node_modules/
+dist/
+.expo/
+web-build/
+*.log
+.env
+.DS_Store
+apps/customer/ios/
+apps/customer/android/
+
+# Địa chỉ đường hầm do npm run tunnel tự sinh
+.env.local
+.env.local.bak
+
+# Ảnh tem / giấy tờ đã mã hóa do API lưu khi chạy thử
+apps/api/.data/
+backups/

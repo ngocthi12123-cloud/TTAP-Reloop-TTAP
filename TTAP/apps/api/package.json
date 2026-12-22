@@ -1,0 +1,39 @@
+{
+  "name": "@reloop/api",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/server.ts",
+    "start": "tsx src/server.ts",
+    "migrate": "tsx src/migrate.ts",
+    "seed": "tsx src/seed.ts",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "sim:driver": "tsx scripts/sim-driver.ts",
+    "admin:approve": "tsx scripts/admin-approve.ts",
+    "db:create": "tsx src/createDb.ts",
+    "sim:bin": "tsx scripts/sim-bin.ts",
+    "perf": "tsx scripts/perf.ts perf",
+    "load": "tsx scripts/perf.ts load",
+    "backup": "tsx scripts/backup.ts backup",
+    "restore": "tsx scripts/backup.ts restore",
+    "sim:customer": "tsx scripts/sim-customer.ts"
+  },
+  "dependencies": {
+    "@fastify/cors": "^11.4.3",
+    "fastify": "^5.12.10",
+    "jose": "^6.3.1",
+    "pg": "^8.23.1",
+    "qrcode": "^1.5.4",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/pg": "^8.23.1",
+    "@types/qrcode": "^1.5.5",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  }
+}

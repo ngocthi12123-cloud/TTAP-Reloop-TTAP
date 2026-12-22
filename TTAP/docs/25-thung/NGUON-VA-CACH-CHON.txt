@@ -1,0 +1,21 @@
+TTAP × ReLoop     |     Phương án 25 điểm thu gom pin ở TP.HCM
+
+Đây là tọa độ cố định trong mô hình học phần. Vị trí được đề xuất để khảo sát, chưa có xác nhận lắp đặt, sự đồng ý của địa điểm hay số liệu thu gom thực tế.
+
+Cách chọn
+1. Giữ 6 mã của cấu hình TTAP có bản bổ sung Thủ Đức để các tem đã in, đơn thu gom và lịch sử cũ vẫn dùng được. Tính cùng bộ chỉ số cho cả sáu. Tọa độ BIN-TD01 là tâm khu Him Lam Phú Đông theo cấu hình đã chọn. Đây không phải kết quả đo ở số nhà 47.
+2. Lập danh sách 752 điểm có tên như chợ, công viên, bưu điện, trung tâm thể thao và thương mại từ trích xuất OpenStreetMap khu vực đô thị. Dùng đoạn đường có tên gần địa điểm làm mốc và dịch tối đa 9 m về phía địa điểm. Điểm tham chiếu ban đầu cách đường tối đa 240 m. Tọa độ dự kiến có thể khác cổng vào thực tế.
+3. Ước tính dân số từ các ô WorldPop có tâm trong 1 km. Chia tổng dân số cho diện tích hình tròn khoảng 3,14 km² để có mật độ. Các vòng tròn có thể giao nhau, vì vậy không cộng dân số 25 dòng để tính số người được phục vụ.
+4. Đếm tên khác nhau của trường học, cao đẳng, đại học và thư viện trong 1,5 km. Đối chiếu thêm điểm cao đẳng, đại học hoặc thư viện trong 2,5 km. Cùng một cơ sở có thể có nhiều nhãn hoặc nhiều cơ sở trùng tên. Đây chỉ là chỉ báo về sự hiện diện của dịch vụ giáo dục. Không có số liệu học vấn của cư dân theo từng vòng tròn. Không thể suy ra trình độ, hành vi hay ý thức phân loại pin từ số trường.
+5. Ưu tiên khu đông dân, có nhiều điểm giáo dục và hạn chế tập trung nhiều thùng quá gần nhau. Danh sách cuối gồm 19 điểm mới, mỗi điểm đạt trên 15.000 người/km², có ít nhất 16 tên giáo dục trong 1,5 km và cách các điểm còn lại ít nhất 1,6 km. Chọn cả khu vực cửa ngõ để phân bố rộng hơn. Danh sách không phải bảng xếp hạng toàn TP.HCM. Số liệu chỉ bao quát phần đô thị có dữ liệu bản đồ trong trích xuất.
+6. Trước khi lắp đặt cần phối hợp với đơn vị quản lý, kiểm tra lối dừng xe, an toàn pin, giờ tiếp cận, khả năng thu gom và đo lại GPS ở từng vị trí. Giờ mở, tải trọng và số cân trong TTAP phục vụ mô phỏng.
+
+Nguồn và giới hạn
+• WorldPop, University of Southampton. Global 2015–2030, R2025A, Việt Nam 2025, v1, constrained 100 m. Đây là ước tính theo mô hình, không phải tổng điều tra từng địa chỉ.
+https://www.worldpop.org/
+https://data.worldpop.org/GIS/Population/Global_2015_2030/R2025A/2025/VNM/v1/100m/constrained/vnm_pop_2025_CN_100m_R2025A_v1.tif
+• © OpenStreetMap contributors. Trích xuất Saigon của BBBike. Địa điểm và đường có thể thiếu hoặc thay đổi. Bảng dữ liệu địa lý phái sinh được cung cấp theo ODbL 1.0.
+https://download.bbbike.org/osm/bbbike/Saigon/Saigon.osm.pbf
+https://www.openstreetmap.org/copyright
+https://opendatacommons.org/licenses/odbl/1-0/
+• Xem Vi-tri-25-thung.csv để tra từng tọa độ, giá trị ước tính, mã đối tượng nguồn và liên kết bản đồ. Sáu vị trí đầu lấy từ TTAP 3.2.1 và gói Thủ Đức. Các tên địa bàn cũ được giữ để dễ đối chiếu.

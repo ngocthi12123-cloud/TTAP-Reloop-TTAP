@@ -1,0 +1,64 @@
+{
+  "expo": {
+    "name": "TTAP Driver",
+    "slug": "veo-driver",
+    "version": "3.2.1",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "vn.veo.driver",
+      "infoPlist": {
+        "NSCameraUsageDescription": "Quét mã QR trên túi pin và thùng thu gom",
+        "NSLocationWhenInUseUsageDescription": "Ghi vị trí lúc nhận và thả túi pin",
+        "NSPhotoLibraryUsageDescription": "Chọn ảnh giấy tờ khi đăng ký tài xế"
+      }
+    },
+    "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#E6F4FE",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false,
+      "package": "vn.veo.driver",
+      "permissions": [
+        "CAMERA",
+        "ACCESS_FINE_LOCATION",
+        "ACCESS_COARSE_LOCATION"
+      ],
+      "blockedPermissions": [
+        "android.permission.RECORD_AUDIO"
+      ]
+    },
+    "web": {
+      "favicon": "./assets/favicon.png",
+      "bundler": "metro",
+      "output": "single"
+    },
+    "plugins": [
+      "expo-router",
+      "expo-status-bar",
+      "expo-secure-store",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Quét QR túi, thùng ReLoop và chụp giấy tờ tài xế.",
+          "recordAudioAndroid": false,
+          "microphonePermission": false
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "microphonePermission": false,
+          "photosPermission": "Chọn ảnh giấy tờ khi đăng ký tài xế",
+          "cameraPermission": "Quét mã QR trên túi pin và thùng thu gom, chụp ảnh giấy tờ"
+        }
+      ]
+    ],
+    "scheme": "veodriver"
+  }
+}

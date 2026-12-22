@@ -1,0 +1,17 @@
+
+/Sao-luu-*/
+node_modules/
+.expo/
+.data/
+backups/
+.env
+.env.*
+!.env.example
+*.log
+*.zip
+*.bak
+*.dump
+*.backup
+*.pem
+*.key
+.npmrc

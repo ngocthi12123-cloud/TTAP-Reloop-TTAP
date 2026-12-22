@@ -1,0 +1,14 @@
+{
+  "name": "@reloop/qr-web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": "./index.tsx",
+  "dependencies": {
+    "jsqr": "^1.4.0"
+  },
+  "peerDependencies": {
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  }
+}

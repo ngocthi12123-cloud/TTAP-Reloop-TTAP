@@ -1,0 +1,41 @@
+﻿TTAP 3.2.1  |  VÍ TÀI XẾ VÀ THANH TOÁN TRƯỚC CHUYẾN
+
+THỬ TRÊN HAI ĐIỆN THOẠI
+
+• Khách chọn Chuyển khoản · VietQR rồi đặt xe. Tài xế nhận chuyến.
+  App khách tự mở QR. Nếu đã đóng, mở lại thanh toán từ màn hình chuyến.
+• Trên cấu hình lớp học, bấm Xác nhận thanh toán rồi Xác nhận. Chỉ dùng
+  nút trên app, không chuyển tiền thật. Mã Expo Go dùng để mở ứng dụng,
+  mã thanh toán nằm trong chuyến, mã thùng dùng riêng cho ReLoop.
+• Tài xế có thể đến đón trước. Nút Chờ thanh toán sẽ đổi thành Bắt đầu
+  chuyến sau khi hệ thống xác nhận. Chuyến có pin vẫn cần kiểm tra pin
+  và quét tem túi hoặc xử lý sai khai báo. Thả pin sau chuyến vẫn cần
+  quét đúng mã thùng và túi như trước.
+• Với cước 28.000đ, khách trả trước 28.000đ nếu không có mã giảm giá.
+  Sau khi hoàn tất chuyến, ví tài xế được cộng 22.400đ. Phí 5.600đ
+  đã được trừ một lần. Nếu ưu đãi giảm toàn bộ, không cần chuyển thêm.
+• Với tiền mặt, tài xế thu trực tiếp khi kết thúc. Ví ghi phí nền tảng
+  và khoản bù mã giảm giá nếu có. Khách có thể đổi từ QR sang tiền mặt
+  trước chuyến khi chưa thanh toán. Nếu đã chuyển, đừng đổi hoặc trả lại.
+• Khi hủy chuyến trả trước, giao dịch mô phỏng được hoàn tác. Nếu có
+  đối soát ngân hàng thật, hệ thống chỉ ghi nhận yêu cầu hoàn tiền.
+  Cần xử lý hoàn tiền bên ngoài. Không có hoàn tiền ngân hàng tự động.
+
+TAB VÍ TRONG TTAP DRIVER
+
+• Xem số dư khả dụng và phí còn nợ. Tiền vào ví bù phí còn nợ trước.
+• Mỗi tài xế có 200.000đ đầu kỳ trong bản cài mới. Số dư khả dụng
+  thay đổi theo giao dịch. Mở lại chương trình không cấp thêm tiền.
+• Bấm Ngân hàng nhận tiền, chọn ngân hàng và nhập bốn số cuối giả định,
+  ví dụ 8888. Không nhập số tài khoản đầy đủ, mã OTP hay mật khẩu.
+• Nạp QR từ 10.000đ đến 5.000.000đ. Bấm Tạo mã QR rồi Xác nhận nạp.
+  Mã có hạn 10 phút. Rút từ 50.000đ khi đủ số dư và đã liên kết.
+  Liên kết, nạp và rút đều mô phỏng. Không phát sinh giao dịch ngân hàng.
+• Dòng tiền tách tiền mặt khách trả, tổng phí nền tảng, thu nhập chuyển
+  khoản đã trừ phí và thưởng ReLoop. Chạm mỗi giao dịch để xem chi tiết,
+  số dư trước và sau. Không cộng tổng phí lần nữa vào số đã trừ.
+
+Không cần cấu hình tài khoản ngân hàng thật để báo cáo. Với ngân hàng
+thật phải kết nối dịch vụ đối soát riêng có chữ ký, số tiền và nội dung
+khớp. Ứng dụng không tự kết nối ngân hàng chỉ bằng việc hiển thị QR.
+Khi cấu hình tài khoản thật, các thao tác tiền mô phỏng sẽ bị tắt.

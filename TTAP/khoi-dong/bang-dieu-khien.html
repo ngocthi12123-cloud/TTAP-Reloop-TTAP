@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TTAP 3.2.1 và ReLoop · Mã mở ứng dụng</title>
+<style>
+:root{color-scheme:light;--ink:#123b32;--muted:#49695f;--green:#08734e;--line:#d8e4dd}
+*{box-sizing:border-box}body{margin:0;background:#f3f7f3;color:var(--ink);font:16px/1.5 "Segoe UI",system-ui,sans-serif}
+main{max-width:970px;padding:0 32px;margin:auto}header,footer,.flex,.item,.info,.links{display:flex;align-items:center}
+header,footer,.flex,.info{justify-content:space-between;gap:16px}header{padding:21px 0;border-bottom:1px solid var(--line)}
+.brand{display:flex;align-items:center;font-size:23px;font-weight:750;letter-spacing:-.9px;gap:10px}.brand i{height:19px;border-right:1px solid #a1b7ad;transform:rotate(20deg);margin:0 4px}.brand em{font-size:20px;font-style:normal;font-weight:630;color:var(--green)}
+.badge{border-radius:40px;color:#82501d;background:#fff0d6;padding:7px 15px;font-size:14px;font-weight:600;display:flex;gap:9px;align-items:center}
+.badge:before,.bin:before{content:"";width:8px;height:8px;background:currentColor;display:inline-block;border-radius:50%}.ready .badge{color:#076843;background:#d5f3db}.error .badge,.stopped .badge{background:#fee5df;color:#973921}
+h1{margin:0;font-size:clamp(28px,3.5vw,40px);line-height:1.18;letter-spacing:-1.25px}p{margin:8px 0 0;color:var(--muted)}.intro{padding:30px 0 23px}
+.cards{display:grid;grid-template-columns:1fr 1fr;gap:20px}article{border:1px solid var(--line);background:white;border-radius:23px;padding:22px 27px 17px;box-shadow:0 4px 14px #0b493007}
+h2{font-size:21px;line-height:1.2;letter-spacing:-.45px;margin:0}.item{gap:13px}.icon{width:46px;height:46px;display:grid;place-items:center;background:#e2f6e9;color:#107652;border-radius:15px}
+article+article .icon{color:#29568c;background:#e6f1fa}.icon svg{height:25px;width:25px;stroke:currentColor;stroke-width:1.85;fill:none;stroke-linecap:round;stroke-linejoin:round}
+small,footer{font-size:14px;color:var(--muted)}small{display:block;margin-top:3px}.side{color:#678077;font-variant-numeric:tabular-nums;font-size:13px;letter-spacing:1px}
+.qr{position:relative;margin:5px auto 0;width:min(100%,max(235px,36vh),316px);aspect-ratio:1;display:grid;place-items:center;text-align:center;color:var(--muted)}
+img{position:absolute;inset:0;width:100%;image-rendering:pixelated}img[hidden],.links[hidden]{display:none}.qr:not(.loaded){background:#f7faf7;border:1px dashed #bfd3c9;border-radius:16px;margin:15px auto 10px}
+.bar{margin-top:18px;background:#d8e7dc;height:4px;border-radius:2px;overflow:hidden}.bar>div{background:var(--green);height:100%;width:5%;transition:width .5s}
+.info{margin-top:20px;background:#e8efe9;border-radius:15px;padding:16px 22px;flex-wrap:wrap;gap:10px;font-size:14px}.links{gap:18px;flex-wrap:wrap}
+.bin{color:var(--green);font-weight:600}.bin:before{margin-right:10px}.bin.warn{color:#97501a}
+a{color:#115843;text-underline-offset:4px;font-weight:600}a:hover{color:#0a382d}
+footer{padding:18px 2px 24px;flex-wrap:wrap;gap:6px}kbd{font-weight:600;font-size:13px;font-family:inherit;color:var(--ink);background:white;border:1px solid var(--line);border-radius:5px;padding:1px 6px}
+@media(max-width:720px){main{padding:0 18px}.cards{grid-template-columns:1fr}.intro{padding:22px 0}.badge{font-size:12px;padding:6px 11px}.brand{font-size:21px}.brand em{font-size:17px}article{padding:18px}.links{gap:12px}}
+.brand .ver{font:650 12px/1.5 "Segoe UI",system-ui,sans-serif;letter-spacing:0;color:#285e48;background:#dfede2;border-radius:7px;padding:3px 8px}
+@media(max-width:460px){header{gap:6px;flex-wrap:wrap}.brand{gap:6px}.brand .ver{font-size:11px;padding:2px 5px}.brand em{font-size:16px}.brand svg{width:28px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<div class="brand"><svg width="34" height="34" viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="12" fill="#08734e"/><path d="M7 10h22v5h-8v13h-6V15H7Z" fill="#fff"/><path d="M22 9q0-6 7-6-1 6-7 6" fill="#b5f26b"/></svg>TTAP <i></i><em>ReLoop</em><span class="ver">3.2.1</span></div>
+<span class="badge" id="badge" role="status">Đang mở</span>
+</header>
+<section class="intro">
+<h1 id="title">Đang mở hệ thống</h1>
+<p id="details" aria-live="polite">Đang đợi chương trình khởi động trên laptop.</p>
+<div class="bar" id="progress"><div id="fill"></div></div>
+</section>
+<section class="cards">
+<article>
+<div class="flex"><div class="item"><span class="icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21v-2c0-3 3-5 8-5s8 2 8 5v2"/></svg></span><div><h2>Khách hàng</h2><small>TTAP</small></div></div><span class="side">8081</span></div>
+<div class="qr"><span>Đang chờ mã QR</span><img hidden id="customer" alt="Mã mở app khách hàng bằng Expo Go"></div>
+</article>
+<article>
+<div class="flex"><div class="item"><span class="icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.4"/><path d="m3.4 9 6.5 2M20.6 9l-6.5 2M12 14.5V21"/></svg></span><div><h2>Tài xế</h2><small>TTAP Driver</small></div></div><span class="side">8082</span></div>
+<div class="qr"><span>Đang chờ mã QR</span><img hidden id="driver" alt="Mã mở app tài xế bằng Expo Go"></div>
+</article>
+</section>
+<section class="info">
+<span class="bin" id="bin">Đang chờ thùng kết nối</span>
+<div class="links" id="links" hidden><a href="http://127.0.0.1:5174/" target="_blank" rel="noreferrer">Quản trị ReLoop <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 10 10 2 M3 2h7v7" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></a><a href="http://127.0.0.1:5175/" target="_blank" rel="noreferrer">Quản trị TTAP <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 10 10 2 M3 2h7v7" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></a></div>
+</section>
+<footer><span>Chỉ chia sẻ mã trong nhóm.</span><span>Để dừng, nhấn <kbd>Q</kbd> rồi <kbd>Enter</kbd> trong cửa sổ TTAP.</span></footer>
+</main>
+<script>
+const el=id=>document.getElementById(id);
+function render(s){
+ const ready=s.phase==='ready', stopped=['stopped','error'].includes(s.phase);
+ document.body.className=s.phase;
+ el('badge').textContent=({starting:'Đang mở',ready:'Sẵn sàng',error:'Có lỗi',warning:'Kiểm tra mạng',stopped:'Đã dừng'})[s.phase];
+ el('title').textContent=ready?'Quét mã để mở ứng dụng':stopped?'Hệ thống đã dừng':s.phase==='warning'?'Đang kiểm tra kết nối':'Đang mở hệ thống';
+ el('details').textContent=ready?'iPhone dùng Camera. Android dùng trình quét trong Expo Go. Mỗi điện thoại quét mã đúng vai trò.':s.text;
+ el('progress').hidden=s.phase!=='starting';
+ el('fill').style.width=(5+18*(s.steps||0))+'%';
+ el('bin').textContent=stopped?'Đã ngắt kết nối':s.bin||'Đang chờ thùng kết nối';
+ el('bin').classList.toggle('warn',stopped||!s.bin||s.bin.includes('chưa'));
+ el('links').hidden=!s.web;
+ for(const key of ['customer','driver']){
+  const img=el(key), active=!!s[key]&&!stopped&&s.phase!=='warning';
+  if(active){if(img.getAttribute('src')!==s[key])img.src=s[key];}else img.removeAttribute('src');
+  img.hidden=!active;img.parentElement.classList.toggle('loaded',active);
+  const label=img.parentElement.querySelector('span');
+  label.hidden=active;label.textContent=stopped?'Mã đã đóng':s.phase==='warning'?'Đang kiểm tra kết nối':'Đang chờ mã QR';
+ }
+}
+let lastError='';
+async function update(){
+ try{
+ const r=await fetch('/trang-thai',{cache:'no-store',signal:AbortSignal.timeout(4500)});
+ const s=await r.json();
+ if(s.app!=='ttap-start-321' || s.version!=='3.2.1'){render({phase:'stopped',text:'Một bản khác đang chạy. Đóng trang này và mở đúng bản TTAP 3.2.1.'});return;}
+ lastError=s.phase==='error'?s.text:'';
+ render(s);
+ }catch{render({phase:lastError?'error':'stopped',text:lastError||'Mở lại MO-TTAP.cmd để lấy hai mã QR mới.'});}
+ setTimeout(update,1700);
+}
+if(location.protocol==='file:')render({phase:'stopped',text:'Hãy nhấp đúp MO-TTAP.cmd trong thư mục đã giải nén để mở hệ thống.'});
+else update();
+</script>
+</body>
+</html>

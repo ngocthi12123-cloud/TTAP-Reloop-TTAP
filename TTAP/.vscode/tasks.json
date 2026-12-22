@@ -1,0 +1,281 @@
+// Chạy bằng: Ctrl+Shift+P → "Tasks: Run Task" → chọn tác vụ.
+// Mật khẩu PostgreSQL nằm trong file .env (tạo bằng tác vụ "1. Cài đặt lần đầu"), không cần sửa file này.
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Kiểm tra trước khi báo cáo (sau bước 3)",
+      "type": "shell",
+      "command": "npm run check:ready",
+      "problemMatcher": [],
+      "presentation": { "focus": true, "panel": "dedicated" }
+    },
+    {
+      "label": "1. Cài đặt lần đầu (hỏi mật khẩu PostgreSQL)",
+      "type": "shell",
+      "command": "npm install; npm run setup",
+      "problemMatcher": [],
+      "presentation": {
+        "focus": true,
+        "panel": "dedicated"
+      }
+    },
+    {
+      "label": "0. Bật PostgreSQL (Docker, không bắt buộc)",
+      "type": "shell",
+      "command": "docker compose up -d db",
+      "problemMatcher": []
+    },
+    {
+      "label": "Cài thư viện: API + miniapp",
+      "type": "shell",
+      "command": "npm install",
+      "problemMatcher": []
+    },
+    {
+      "label": "Cài thư viện: app khách",
+      "type": "shell",
+      "command": "npm install",
+      "options": {
+        "cwd": "${workspaceFolder}/apps/customer"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "Cài thư viện: app tài xế",
+      "type": "shell",
+      "command": "npm install",
+      "options": {
+        "cwd": "${workspaceFolder}/apps/driver"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "Cài lại thư viện (cả 3 phần)",
+      "dependsOn": [
+        "Cài thư viện: API + miniapp",
+        "Cài thư viện: app khách",
+        "Cài thư viện: app tài xế"
+      ],
+      "dependsOrder": "sequence",
+      "problemMatcher": []
+    },
+    {
+      "label": "2. Nạp dữ liệu mẫu (xóa dữ liệu cũ)",
+      "type": "shell",
+      "command": "npm run db:seed",
+      "problemMatcher": []
+    },
+    {
+      "label": "API",
+      "type": "shell",
+      "command": "npm run dev:api",
+      "isBackground": true,
+      "problemMatcher": [],
+      "presentation": {
+        "panel": "dedicated",
+        "group": "veo"
+      }
+    },
+    {
+      "label": "Miniapp ReLoop",
+      "type": "shell",
+      "command": "npm run dev:miniapp",
+      "isBackground": true,
+      "problemMatcher": [],
+      "presentation": {
+        "panel": "dedicated",
+        "group": "veo"
+      }
+    },
+    {
+      "label": "App khách (Expo)",
+      "type": "shell",
+      "command": "npx expo start",
+      "options": {
+        "cwd": "${workspaceFolder}/apps/customer"
+      },
+      "isBackground": true,
+      "problemMatcher": [],
+      "presentation": {
+        "panel": "dedicated",
+        "group": "veo",
+        "focus": true
+      }
+    },
+    {
+      "label": "App tài xế (Expo)",
+      "type": "shell",
+      "command": "npx expo start --port 8082",
+      "options": {
+        "cwd": "${workspaceFolder}/apps/driver"
+      },
+      "isBackground": true,
+      "problemMatcher": [],
+      "presentation": {
+        "panel": "dedicated",
+        "group": "veo"
+      }
+    },
+    {
+      "label": "Web quản trị",
+      "type": "shell",
+      "command": "npm run dev:admin",
+      "isBackground": true,
+      "problemMatcher": [],
+      "presentation": {
+        "panel": "dedicated",
+        "group": "veo"
+      }
+    },
+    {
+      "label": "Web quản trị TTAP",
+      "type": "shell",
+      "command": "npm run dev:veo-admin",
+      "isBackground": true,
+      "problemMatcher": [],
+      "presentation": {
+        "panel": "dedicated",
+        "group": "veo"
+      }
+    },
+    {
+      "label": "Thùng thông minh giả lập (mọi thùng mẫu)",
+      "type": "shell",
+      "command": "npm run sim:bin",
+      "isBackground": true,
+      "problemMatcher": [],
+      "presentation": {
+        "panel": "dedicated",
+        "group": "veo"
+      }
+    },
+    {
+      "label": "3. ▶ Chạy tất cả (API + miniapp + 2 web quản trị + thùng giả lập + 2 app)",
+      "dependsOn": [
+        "API",
+        "Miniapp ReLoop",
+        "Web quản trị",
+        "Web quản trị TTAP",
+        "Thùng thông minh giả lập (mọi thùng mẫu)",
+        "App khách (Expo)",
+        "App tài xế (Expo)"
+      ],
+      "dependsOrder": "parallel",
+      "problemMatcher": []
+    },
+    {
+      "label": "4. Tài xế giả lập (tự nhận đơn, quét túi)",
+      "type": "shell",
+      "command": "npm run sim:driver",
+      "problemMatcher": [],
+      "presentation": {
+        "panel": "dedicated"
+      }
+    },
+    {
+      "label": "5. Duyệt tài xế mới + cấp túi bằng lệnh (có thể làm trên web quản trị)",
+      "type": "shell",
+      "command": "npm run admin:approve",
+      "problemMatcher": []
+    },
+    {
+      "label": "Kiểm thử tự động",
+      "type": "shell",
+      "command": "npm test",
+      "problemMatcher": []
+    },
+    {
+      "label": "6. Khách giả lập đặt xe kèm pin (thử app tài xế)",
+      "type": "shell",
+      "command": "npm run sim:customer",
+      "problemMatcher": [],
+      "presentation": {
+        "panel": "dedicated"
+      }
+    },
+    {
+      "label": "7. Khách giả lập đặt xe kèm pin · chuyển khoản VietQR",
+      "type": "shell",
+      "command": "npm run sim:customer -- --pay transfer",
+      "problemMatcher": [],
+      "presentation": {
+        "panel": "dedicated"
+      }
+    },
+    {
+      "label": "Đo tốc độ NFR-01/02",
+      "type": "shell",
+      "command": "npm run perf",
+      "problemMatcher": []
+    },
+    {
+      "label": "Chịu tải NFR-03 (5 phút)",
+      "type": "shell",
+      "command": "npm run load -- --minutes 5",
+      "problemMatcher": []
+    },
+    {
+      "label": "Sao lưu CSDL (mã hóa)",
+      "type": "shell",
+      "command": "npm run backup",
+      "problemMatcher": []
+    },
+    {
+      "label": "8. 🌐 Mở đường hầm cho 4G (sau khi đã Chạy tất cả)",
+      "type": "shell",
+      "command": "npm run tunnel -- --admin",
+      "isBackground": true,
+      "problemMatcher": [],
+      "presentation": {
+        "panel": "dedicated",
+        "group": "veo4g",
+        "focus": true
+      }
+    },
+    {
+      "label": "App khách (Expo · 4G)",
+      "type": "shell",
+      "command": "npx expo start --tunnel -c",
+      "options": {
+        "cwd": "${workspaceFolder}/apps/customer"
+      },
+      "isBackground": true,
+      "problemMatcher": [],
+      "presentation": {
+        "panel": "dedicated",
+        "group": "veo4g",
+        "focus": true
+      }
+    },
+    {
+      "label": "App tài xế (Expo · 4G)",
+      "type": "shell",
+      "command": "npx expo start --tunnel -c --port 8082",
+      "options": {
+        "cwd": "${workspaceFolder}/apps/driver"
+      },
+      "isBackground": true,
+      "problemMatcher": [],
+      "presentation": {
+        "panel": "dedicated",
+        "group": "veo4g"
+      }
+    },
+    {
+      "label": "9. 📱 App khách + tài xế qua 4G (sau bước 8)",
+      "dependsOn": [
+        "App khách (Expo · 4G)",
+        "App tài xế (Expo · 4G)"
+      ],
+      "dependsOrder": "parallel",
+      "problemMatcher": []
+    },
+    {
+      "label": "Tắt chế độ 4G (dọn cấu hình đường hầm)",
+      "type": "shell",
+      "command": "npm run tunnel:off",
+      "problemMatcher": []
+    }
+  ]
+}

@@ -1,0 +1,79 @@
+﻿TTAP 3.2.1  |  BẢN CÀI RIÊNG CHO WINDOWS VÀ EXPO GO
+
+1. CÀI LẦN ĐẦU
+
+• Dừng bản cũ sau khi hoàn thành chuyến và lượt cân. Nhập Q rồi Enter
+  trong cửa sổ đang chạy bản cũ. Giữ lại thư mục và dữ liệu cũ.
+• Chọn Extract All để giải nén toàn bộ vào một thư mục mới, ví dụ
+  C:\TTAP321. Để nguyên ba tệp .cmd cạnh thư mục TTAP.
+• Dùng Node.js 24 LTS, PostgreSQL và cloudflared. Nếu máy đã chạy bản
+  trước thì có thể dùng lại các phần mềm này. Cần Internet.
+• Nhấp đúp CAI-MOI.cmd. Đợi tải thư viện đến bước [4/4].
+• Tên đăng nhập PostgreSQL thường là postgres, bấm Enter để chọn.
+  Gõ mật khẩu PostgreSQL trên máy rồi nhấn Enter. Các ký tự sẽ ẩn,
+  kể cả dấu !. Cổng mặc định 5432, bấm Enter nếu đang dùng cổng này.
+  Nếu nhập sai, chọn Y để nhập lại sau khi kiểm tra thông báo.
+• Chờ dòng “CAI DAT XONG - TTAP 3.2.1”. Nhấn phím bất kỳ để đóng.
+  Bộ cài tự tạo cơ sở dữ liệu riêng, thêm dữ liệu mẫu và khóa mới.
+  Tài khoản tự tạo và lịch sử ở bản cũ vẫn nằm ở bản cũ.
+  Giữ kín tệp TTAP\.env. Không chép tệp .env hoặc node_modules từ bản cũ.
+  Không cần chạy thêm npm install, npm run setup hoặc db:seed.
+
+2. MỞ HAI APP
+
+• Nhấp đúp MO-TTAP.cmd ngay cạnh CAI-MOI.cmd và giữ cửa sổ mở.
+  Trang trên máy tính sẽ hiện TTAP / ReLoop cùng nhãn 3.2.1.
+  Nếu trình duyệt chưa tự mở, nhập M rồi Enter trong cửa sổ TTAP
+  hoặc mở http://127.0.0.1:46920/ trên chính laptop.
+• Chờ “Sẵn sàng”. Quét mã Khách hàng trên một máy và mã Tài xế
+  trên máy kia. Dùng Camera iPhone hoặc trình quét trong Expo Go
+  trên Android. Dùng Expo Go tương thích SDK 58. Luôn quét mã mới.
+• Dùng các tài khoản mẫu bên dưới. Nếu thấy phiên cũ, đăng nhập lại.
+  Chỉ chia sẻ mã trong nhóm. Khi chạy, dịch vụ tạo đường dẫn Internet
+  tạm thời và tài khoản mẫu có mật khẩu đơn giản.
+• Muốn mở từ Desktop, nhấp đúp TAO-LOI-TAT.cmd một lần sau khi cài.
+  Dùng lối tắt TTAP 3.2.1 từ lần sau. Lối tắt cũ vẫn mở bản cũ.
+  Nếu di chuyển thư mục, hãy tạo lại lối tắt cho vị trí mới.
+• Khi kết thúc, chờ các thao tác đồng bộ. Nhập Q rồi Enter ngay trong
+  cửa sổ TTAP đang chạy. Sau khi bật lại máy chỉ mở MO-TTAP.cmd.
+
+3. TÀI KHOẢN ĐỂ DIỄN TẬP
+
+  Khách Minh Anh       minhanh.veo@gmail.com     123456
+  Tài xế Hùng          hung.veo@gmail.com        123456
+  Quản trị TTAP        admin@veo.local           veo-admin
+  Quản trị ReLoop      admin@reloop.local        reloop-admin
+
+  Hai trang quản trị có liên kết trên trang QR. Khi cần xác thực OTP
+  dùng mã do trang đăng nhập cấp. Giữ tên đăng nhập quen thuộc của nhóm.
+  Tài khoản khách và Hùng bắt đầu với lịch sử chuyến trống.
+  Quốc Bảo và Mai có ba chuyến mẫu. Ví Hùng có 200.000đ mẫu.
+
+4. THỬ CHUYẾN, VÍ VÀ PIN
+
+• Bật kết nối của Hùng. Bật nhận pin nếu thử chuyến kèm pin. Chọn điểm
+  đón trong khu vực có dịch vụ và gần tài xế. Với tiền mặt, khách trả
+  trực tiếp khi đến nơi. Với chuyển khoản, sau khi tài xế nhận chuyến,
+  khách bấm Xác nhận thanh toán rồi Xác nhận trước khi khởi hành.
+  Thanh toán, nạp, rút và liên kết ngân hàng mặc định đều mô phỏng.
+  Không dùng ứng dụng ngân hàng để chuyển tiền thật.
+• Với chuyến có pin, tài xế kiểm tra khai báo và quét tem của mình.
+  Khi đã đáp ứng điều kiện thanh toán và nhận pin, tài xế bấm Bắt đầu
+  chuyến, đến nơi bấm Hoàn thành. Vào Ví để xem từng giao dịch.
+• Mã thùng và tem túi ở TTAP\docs\QR\ReLoop-QR.pdf. Trang 1 là mã
+  thùng, trang 2 là tem của Hùng. GPS thật là mặc định. Khi diễn tập,
+  chọn vị trí của thùng trong ReLoop rồi quét mã đúng thùng và tem.
+  Dùng 4 viên AA và 2 viên AAA cho kịch bản cân 120 g nếu tổng khối
+  lượng khai báo đúng 120 g. Xem TTAP\DEMO-QR.md trước khi diễn tập.
+• Cách tính phí, xử lý hủy và xác nhận nạp nằm ở TTAP\VI-VA-QR.txt.
+
+5. NẾU KHÔNG MỞ ĐƯỢC
+
+• Nếu có thông báo một bản khác đang chạy, dừng bản cũ rồi thử lại.
+• Lỗi PostgreSQL thường do nhập sai mật khẩu, sai cổng, dịch vụ chưa
+  chạy hoặc tài khoản chưa có quyền tạo cơ sở dữ liệu. Kiểm tra
+  PostgreSQL trong services.msc. Không gửi mật khẩu hay .env.
+• Nếu chưa có mã, kiểm tra mạng, cloudflared và tài khoản Expo trên
+  laptop. Mở lại MO-TTAP.cmd sau khi chương trình dừng.
+• Khi đã có .env, CAI-MOI.cmd giữ nguyên cấu hình. Dùng MO-TTAP.cmd
+  để mở lại, không nạp lại dữ liệu.

@@ -1,0 +1,40 @@
+{
+  "name": "reloop-veo",
+  "private": true,
+  "version": "3.2.1",
+  "description": "TTAP (app gọi xe) + miniapp ReLoop Battery – thu hồi pin cũ qua chuyến xe",
+  "workspaces": [
+    "packages/*",
+    "apps/api",
+    "apps/miniapp",
+    "apps/admin",
+    "apps/veo-admin"
+  ],
+  "scripts": {
+    "data:sample": "node --import tsx apps/api/scripts/sample.ts",
+    "check:ready": "node --import tsx apps/api/scripts/demo-check.ts",
+    "demo:check": "node --import tsx apps/api/scripts/demo-check.ts",
+    "setup": "node scripts/setup.mjs",
+    "db:create": "npm run db:create -w apps/api",
+    "db:migrate": "npm run migrate -w apps/api",
+    "db:seed": "npm run seed -w apps/api",
+    "dev:api": "npm run dev -w apps/api",
+    "dev:miniapp": "npm run dev -w apps/miniapp",
+    "test": "npm test -w apps/api",
+    "sim:driver": "npm run sim:driver -w apps/api",
+    "admin:approve": "npm run admin:approve -w apps/api",
+    "sim:bin": "npm run sim:bin -w apps/api --",
+    "perf": "npm run perf -w apps/api --",
+    "load": "npm run load -w apps/api --",
+    "backup": "npm run backup -w apps/api",
+    "restore": "npm run restore -w apps/api --",
+    "dev:admin": "npm run dev -w apps/admin",
+    "sim:customer": "npm run sim:customer -w apps/api --",
+    "tunnel": "node scripts/tunnel.mjs",
+    "tunnel:off": "node scripts/tunnel.mjs --off",
+    "dev:veo-admin": "npm run dev -w apps/veo-admin"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
