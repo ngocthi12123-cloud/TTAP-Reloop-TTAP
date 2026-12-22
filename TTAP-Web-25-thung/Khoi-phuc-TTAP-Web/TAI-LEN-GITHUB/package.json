@@ -1,0 +1,21 @@
+{
+  "name": "ttap-web-lop",
+  "version": "3.2.1",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "24.x"
+  },
+  "scripts": {
+    "start": "node start.mjs",
+    "build": "tar -xzf ttap-web.tar.gz"
+  },
+  "dependencies": {
+    "@fastify/cors": "^11.4.3",
+    "fastify": "^5.12.10",
+    "jose": "^6.3.1",
+    "pg": "^8.23.1",
+    "qrcode": "^1.5.4",
+    "zod": "^4.6.7"
+  }
+}
