@@ -5,7 +5,8 @@ import { sdk } from '../../lib/sdk';
 import { Err, PhotoButton, Pill, Screen, Spinner, toast, useApp, useLoad } from '../../ui';
 import { useAssigned, useFinishCheck } from './Check';
 
-const TAG_RE = /^TAG-\d{4,6}$/;
+// Tem cấp mới dùng 8 ký tự hex. Tem cũ và tem mẫu dùng 4–6 chữ số.
+const TAG_RE = /^TAG-(?:\d{4,6}|[0-9A-F]{8})$/;
 
 type Phase =
   | { k: 'restoring' } | { k: 'ready' } | { k: 'manual' } | { k: 'sending'; code: string }
@@ -130,10 +131,26 @@ export function ScanBag({ submissionId }: { submissionId: string }) {
       {phase.k === 'manual' && (
         <section className="card">
           <b>Nhập mã in dưới tem</b>
-          <input className="input code" value={manual} autoCapitalize="characters" placeholder="TAG-0040" aria-label="Mã túi"
-            onChange={(e) => setManual(e.target.value.toUpperCase().replace(/\s/g, ''))} />
-          {manual && !TAG_RE.test(manual) && <span className="xs danger-text">Mã có dạng TAG- và 4 chữ số, ví dụ TAG-0040</span>}
-          {!!tags.data?.length && <span className="xs muted">Túi trống của anh/chị: {tags.data.map((t) => <button key={t.qrCode} className="chip" style={{ minHeight: 32, padding: '4px 10px', margin: 2 }} onClick={() => setManual(t.qrCode)}>{t.qrCode}</button>)}</span>}
+          <input className="input code" value={manual} autoCapitalize="characters" autoCorrect="off" spellCheck={false} placeholder="TAG-1A2B3C4D" aria-label="Mã túi"
+            onChange={(e) => setManual(e.target.value.toUpperCase().replace(/\s/g, '').replace(/[\u2010-\u2015\u2212]/g, '-'))} />
+          {manual && !TAG_RE.test(manual) && <span className="xs danger-text">Sau TAG- cần 8 ký tự (0–9, A–F) hoặc 4–6 chữ số với tem cũ.</span>}
+          {!!tags.data?.length && (
+            <span className="xs muted">
+              Túi trống của anh/chị: {tags.data.map((t) => {
+                const selected = manual === t.qrCode;
+                return (
+                  <button key={t.qrCode} type="button" className="chip" aria-pressed={selected}
+                    style={{
+                      minHeight: 36, padding: '4px 10px', margin: 2,
+                      ...(selected ? { background: 'var(--green)', borderColor: 'var(--green)', color: '#fff' } : {})
+                    }}
+                    onClick={() => setManual(t.qrCode)}>
+                    {t.qrCode}
+                  </button>
+                );
+              })}
+            </span>
+          )}
           <div className="grid2">
             <button className="btn btn-ghost btn-sm" onClick={() => setPhase({ k: 'ready' })}>Quay lại camera</button>
             <button className="btn btn-green btn-sm" disabled={!TAG_RE.test(manual)} onClick={() => submit(manual, true)}>Xác nhận mã</button>
