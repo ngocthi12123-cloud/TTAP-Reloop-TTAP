@@ -11,8 +11,8 @@
 | Trang chính | https://ttap-reloop-ttap.onrender.com/ |
 | Khách hàng | https://ttap-reloop-ttap.onrender.com/khach |
 | Tài xế | https://ttap-reloop-ttap.onrender.com/tai-xe |
-| Quản trị TTAP | https://ttap-reloop-ttap.onrender.com/quan-tri-ttap (cần mã quản trị) |
-| Quản trị ReLoop | https://ttap-reloop-ttap.onrender.com/quan-tri-reloop (cần mã quản trị) |
+| Quản trị TTAP | https://ttap-reloop-ttap.onrender.com/quan-tri-ttap (cần mã quản trị:Ttap@Admin#8K29mQ7x) |
+| Quản trị ReLoop | https://ttap-reloop-ttap.onrender.com/quan-tri-reloop (cần mã quản trị: Ttap@Admin#8K29mQ7x) |
 
 - Mở bằng trình duyệt trên điện thoại hoặc máy tính, không cần cài ứng dụng. Máy chủ dùng gói miễn phí nên lần mở đầu sau khi nghỉ có thể phải chờ khoảng một phút.
 - **Đăng ký:** nhập số điện thoại, nhận mã OTP, rồi điền họ tên, email và mật khẩu. Bản thử nghiệm hiện mã OTP ngay trên màn hình, không gửi SMS. Hãy dùng số điện thoại và email thử.
