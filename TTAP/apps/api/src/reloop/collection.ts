@@ -45,7 +45,7 @@ export async function createOrder(q: Queryable, binId: string, opts: { trigger: 
   if (!c) return { created: false, orderId: null };
   const b = await one(q, 'SELECT fill_grams, capacity_grams FROM reloop.bin WHERE bin_id = $1', [binId]);
   const o = await one(q, `INSERT INTO reloop.collection_order (code, bin_id, collector_id, trigger, fill_grams_at, fill_pct_at, note, created_by)
-    VALUES ('TG-' || lpad(nextval('reloop.collection_seq')::text, 4, '0'), $1, $2, $3, $4, $5, $6, $7) RETURNING order_id, code`,
+    VALUES ('TG-' || reloop.code_suffix(nextval('reloop.collection_seq')), $1, $2, $3, $4, $5, $6, $7) RETURNING order_id, code`,
     [binId, c.collector_id, opts.trigger, b.fill_grams, Math.min(100, Math.round((b.fill_grams / b.capacity_grams) * 100)), opts.note ?? null, opts.adminId ?? null]);
   await audit(q, opts.adminId ? `admin:${opts.adminId}` : 'system', 'collection.ordered', 'bin', binId, { code: o.code, trigger: opts.trigger, collectorId: c.collector_id }, opts.adminId);
   return { created: true, orderId: o.order_id as string, code: o.code as string };

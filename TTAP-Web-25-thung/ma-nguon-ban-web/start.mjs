@@ -39,14 +39,18 @@ async function init(){
       env[name]=Buffer.from(hkdfSync('sha256',key,salt,name,32)).toString('base64');
     }
     svc=await import('./src/service.mjs');
+    const tx={query:(sql,...rest)=>['BEGIN','COMMIT','ROLLBACK'].includes(sql)?Promise.resolve({rows:[]}):c.query(sql,...rest),release(){}};
     if(fresh){
       phase='khởi tạo bảng và dữ liệu gốc';
       // One transaction for migrations, demo history and the install marker.
-      const tx={query:(sql,...rest)=>['BEGIN','COMMIT','ROLLBACK'].includes(sql)?Promise.resolve({rows:[]}):c.query(sql,...rest),release(){}};
       await svc.initialize({query:tx.query,connect:async()=>tx});
       phase='tạo 21 ngày dữ liệu';
       await history(async(sql,params)=>(await c.query(sql,params)).rows);
-    } else console.log('Đã nhận diện bản TTAP Web. Giữ dữ liệu hiện có.');
+    } else {
+      phase='cập nhật cấu trúc dữ liệu TTAP Web';
+      await svc.migrate({query:tx.query,connect:async()=>tx});
+      console.log('Đã cập nhật TTAP Web. Giữ dữ liệu hiện có.');
+    }
     phase='bổ sung bảng tài khoản và ảnh';
     await c.query(`ALTER TABLE veo.users ADD COLUMN IF NOT EXISTS web_version integer NOT NULL DEFAULT 0;
       CREATE TABLE IF NOT EXISTS veo.web_files(ref text PRIMARY KEY,blob bytea NOT NULL);

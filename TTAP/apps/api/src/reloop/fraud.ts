@@ -62,7 +62,7 @@ async function raise(tx: Queryable, rule: string, subjectType: 'driver' | 'custo
     return { code: open.code, rule, score };
   }
   const a = await one(tx, `INSERT INTO reloop.fraud_alert (code, rule, subject_type, subject_id, score, evidence, submission_ids)
-    VALUES ('GL-' || lpad(nextval('reloop.fraud_code_seq')::text, 4, '0'), $1,$2,$3,$4,$5,$6) RETURNING alert_id, code`,
+    VALUES ('GL-' || reloop.code_suffix(nextval('reloop.fraud_code_seq')), $1,$2,$3,$4,$5,$6) RETURNING alert_id, code`,
     [rule, subjectType, subjectId, score, JSON.stringify(evidence), submissionIds]);
   await audit(tx, 'system', 'fraud.alert_raised', 'fraud_alert', a.alert_id, { code: a.code, rule, score, submissionIds });
   return { code: a.code, rule, score };

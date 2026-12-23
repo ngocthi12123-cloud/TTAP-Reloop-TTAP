@@ -193,7 +193,7 @@ export async function requestOpen(db: Db, driverId: string, sessionId: string, i
     if (!slot) throw unprocessable('no_compartment', 'Thùng này không có ngăn phù hợp loại pin của túi. Hãy chọn thùng khác.');
     await reserveSpace(tx, s.bin_id, sub.estimated_grams);
     const c = await one(tx, `INSERT INTO reloop.bin_command (code, client_request_id, session_id, bin_id, slot, submission_id, qr_tag_id)
-      VALUES ('CMD-' || lpad(nextval('reloop.command_code_seq')::text, 4, '0'), $1,$2,$3,$4,$5,$6) RETURNING code`,
+      VALUES ('CMD-' || reloop.code_suffix(nextval('reloop.command_code_seq')), $1,$2,$3,$4,$5,$6) RETURNING code`,
       [input.clientRequestId, sessionId, s.bin_id, slot.slot, sub.submission_id, tag.qr_tag_id]);
     await audit(tx, `driver:${driverId}`, 'deposit.open_requested', 'battery_submission', sub.submission_id, { submissionId: sub.submission_id, binId: s.bin_id, slot: slot.slot, command: c.code });
     return c.code as string;
@@ -327,7 +327,8 @@ export async function applyWeight(db: Db, binId: string, m: z.infer<typeof weigh
       if (c.bin_id !== binId) return reject('wrong_bin');
       if (c.status === 'weighed') return reject('already_weighed');
       if (c.status === 'abandoned' || c.status === 'failed') return reject('command_closed');
-      const sub = await one(tx, `SELECT s.*, c.external_customer_id, d.external_driver_id FROM reloop.battery_submission s
+      const sub = await one(tx, `SELECT s.*, c.external_customer_id, d.external_driver_id, cv.snapshot AS rules_at_booking FROM reloop.battery_submission s
+        LEFT JOIN reloop.config_version cv ON cv.version = s.config_version
         JOIN reloop.customer c USING (customer_id) LEFT JOIN reloop.driver d ON d.driver_id = s.assigned_driver_id
         WHERE s.submission_id = $1 FOR UPDATE OF s`, [c.submission_id]);
       const tag = c.qr_tag_id ? await one(tx, 'SELECT * FROM reloop.qr_tag WHERE qr_tag_id = $1 FOR UPDATE', [c.qr_tag_id]) : null;
@@ -338,7 +339,10 @@ export async function applyWeight(db: Db, binId: string, m: z.infer<typeof weigh
       const cfg = await getConfig(tx);
       const dev = sub.estimated_grams > 0 ? Math.abs(m.grams - sub.estimated_grams) / sub.estimated_grams * 100 : 100;
       const deviation = Math.round(dev * 100) / 100;
-      const reconcile = deviation <= cfg.weigh_match_pct ? 'match' : deviation <= cfg.weigh_review_pct ? 'review' : 'mismatch';
+      // Chỉ cố định ngưỡng đối soát. Giới hạn an toàn và tình trạng thùng vẫn theo thời gian thực.
+      const matchPct = sub.rules_at_booking?.weigh_match_pct ?? cfg.weigh_match_pct;
+      const reviewPct = sub.rules_at_booking?.weigh_review_pct ?? cfg.weigh_review_pct;
+      const reconcile = deviation <= matchPct ? 'match' : deviation <= reviewPct ? 'review' : 'mismatch';
 
       await tx.query(`UPDATE reloop.bin_command SET status = 'weighed', weighed_at = now(), acked_at = coalesce(acked_at, now()) WHERE command_id = $1`, [c.command_id]);
       await tx.query(`UPDATE reloop.battery_submission SET measured_grams = $2, reconcile_result = $3, deviation_pct = $4, bin_id = $5,
@@ -355,7 +359,7 @@ export async function applyWeight(db: Db, binId: string, m: z.infer<typeof weigh
       const items = await many(tx, `SELECT b.type_name, d.quantity FROM reloop.submission_detail d JOIN reloop.battery_type b USING (battery_type_id) WHERE d.submission_id = $1`, [sub.submission_id]);
       const pick = await one(tx, `SELECT scanned_at, offline FROM reloop.scan_event WHERE submission_id = $1 AND result = 'accepted' LIMIT 1`, [sub.submission_id]);
       const doc = await one(tx, `INSERT INTO reloop.handover_doc (code, submission_id, payload)
-        VALUES ('CT-' || to_char(now() AT TIME ZONE 'Asia/Ho_Chi_Minh', 'MMDD') || '-' || lpad(nextval('reloop.doc_code_seq')::text, 4, '0'), $1, $2) RETURNING code`,
+        VALUES ('CT-' || to_char(now() AT TIME ZONE 'Asia/Ho_Chi_Minh', 'MMDD') || '-' || reloop.code_suffix(nextval('reloop.doc_code_seq')), $1, $2) RETURNING code`,
         [sub.submission_id, JSON.stringify({
           submissionCode: sub.code, items: items.map((i) => ({ type: i.type_name, quantity: i.quantity })), estimatedGrams: sub.estimated_grams,
           ...(selfDrop
@@ -450,7 +454,7 @@ export async function selfDropOpen(db: Db, customerId: string, submissionId: str
     const s = await one(tx, `INSERT INTO reloop.deposit_session (customer_id, bin_id, distance_m, lat, lng) VALUES ($1,$2,$3,$4,$5) RETURNING session_id`,
       [customerId, b.bin_id, distanceM, input.lat, input.lng]);
     const c = await one(tx, `INSERT INTO reloop.bin_command (code, client_request_id, session_id, bin_id, slot, submission_id, qr_tag_id)
-      VALUES ('CMD-' || lpad(nextval('reloop.command_code_seq')::text, 4, '0'), $1,$2,$3,$4,$5,NULL) RETURNING code`,
+      VALUES ('CMD-' || reloop.code_suffix(nextval('reloop.command_code_seq')), $1,$2,$3,$4,$5,NULL) RETURNING code`,
       [input.clientRequestId, s.session_id, b.bin_id, slot.slot, submissionId]);
     await tx.query(`UPDATE reloop.battery_submission SET status = 'dropping', self_drop = true, assigned_driver_id = NULL, version = version + 1, updated_at = now()
       WHERE submission_id = $1`, [submissionId]);

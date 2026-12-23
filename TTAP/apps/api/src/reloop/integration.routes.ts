@@ -86,6 +86,15 @@ export async function reloopIntegrationRoutes(app: FastifyInstance, { db, notify
     const reason = body.reason ?? 'Không có tài xế ReLoop đang nhận pin gần bạn';
     const held = await holdSubmission(db, body.externalTripId, reason, 'partner:veo');
     if (held) await notifyHeld(held, reason);
+    else {
+      // Trả lại kết quả khi mất phản hồi đầu tiên, không gửi thông báo lần hai.
+      const previous = await one(db, `SELECT submission_id AS id, code FROM reloop.battery_submission
+        WHERE held_trip_id = $1 AND held_at IS NOT NULL ORDER BY held_at DESC LIMIT 1`, [body.externalTripId]);
+      if (previous) return { ok: true, saved: true, submission: previous };
+      const cancelled = await one(db, `SELECT s.submission_id FROM reloop.battery_submission s
+        JOIN reloop.trip t ON t.trip_id = s.trip_id WHERE t.external_trip_id = $1 AND s.status = 'cancelled'`, [body.externalTripId]);
+      if (cancelled) return { ok: true, saved: false, releasedId: cancelled.submission_id };
+    }
     return { ok: true, saved: !!held, submission: held ? { id: held.submissionId, code: held.code, totalCount: held.totalCount } : null };
   });
 
@@ -136,7 +145,8 @@ export async function reloopIntegrationRoutes(app: FastifyInstance, { db, notify
   // ---------- FR-23: thông tin hiện trên đơn của tài xế ("Có pin") ----------
   app.get('/trips/:externalTripId/battery', async (req) => {
     const { externalTripId } = z.object({ externalTripId: z.string() }).parse(req.params);
-    const s = await loadSubmission(db, `t.external_trip_id = $1 AND s.status IN ('waiting_driver','picked_up','rejected')`, [externalTripId]);
+    const s = await loadSubmission(db, `t.external_trip_id = $1`, [externalTripId]);
+    if (s?.status === 'cancelled') return { hasBattery: false, releasedId: s.id };
     if (s) return { hasBattery: true, submission: s };
     // Tài xế chuyến này trả lượt gửi về "Chờ ghép" (vd. hết túi): báo để app khách hiện rõ
     const h = await one(db, `SELECT submission_id, code, held_reason, held_at FROM reloop.battery_submission WHERE held_trip_id = $1 AND status IN ('held','draft')

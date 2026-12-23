@@ -15,7 +15,8 @@ export const DOC_LABEL: Record<(typeof DOC_KINDS)[number], string> = { id_front:
 import { requireVeo, signVeoToken } from '../lib/tokens.js';
 import type { VeoCtx } from './context.js';
 
-const phoneSchema = z.string().transform((s) => s.replace(/\s|\+84/g, (m) => (m === '+84' ? '0' : ''))).pipe(z.string().regex(/^0\d{9}$/, 'Số điện thoại không hợp lệ'));
+const normalizePhone = (value: string) => value.replace(/\s/g, '').replace(/^\+84/, '0');
+const phoneSchema = z.string().transform(normalizePhone).pipe(z.string().regex(/^0\d{9}$/, 'Số điện thoại không hợp lệ'));
 const hash = (s: string) => createHash('sha256').update(s).digest('hex');
 const emailSchema = z.string().trim().toLowerCase().pipe(z.email('Gmail không hợp lệ'));
 const passwordSchema = z.string().min(6, 'Mật khẩu cần ít nhất 6 ký tự').max(72);
@@ -69,7 +70,7 @@ export async function veoAuthRoutes(app: FastifyInstance, { db }: VeoCtx) {
     const body = z.object({ email: z.string().trim().min(3), password: z.string().min(1), role: z.enum(['customer', 'driver']).optional() }).parse(req.body);
     const id = body.email.toLowerCase();
     // Gõ số điện thoại thay cho Gmail cũng được
-    const u = await one(db, `SELECT id, role, password_hash FROM veo.users WHERE lower(email) = $1 OR phone = $1`, [id.replace(/\s/g, '')]);
+    const u = await one(db, `SELECT id, role, password_hash FROM veo.users WHERE lower(email) = $1 OR phone = $1`, [id.includes('@') ? id : normalizePhone(id)]);
     if (!u || !u.password_hash || !(await verifyPassword(body.password, u.password_hash))) throw unauthorized('Gmail hoặc mật khẩu không đúng');
     if (body.role && u.role !== body.role) {
       throw forbidden(u.role === 'driver' ? 'Tài khoản này là tài xế. Hãy dùng app TTAP Driver.' : 'Tài khoản này là khách hàng. Hãy dùng app TTAP.');

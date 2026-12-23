@@ -21,7 +21,7 @@ export async function fileComplaint(db: Db, role: 'customer' | 'driver', userId:
   const open = await one(db, `SELECT code FROM reloop.complaint WHERE submission_id = $1 AND filed_by_id = $2 AND status IN ('new','processing')`, [s.submission_id, userId]);
   if (open) throw conflict('complaint_open', `Bạn đã có khiếu nại ${open.code} đang xử lý cho lượt này`);
   const c = await one(db, `INSERT INTO reloop.complaint (code, submission_id, filed_by_role, filed_by_id, reason, description)
-    VALUES ('KN-' || lpad(nextval('reloop.complaint_code_seq')::text, 4, '0'), $1,$2,$3,$4,$5) RETURNING complaint_id, code, status, created_at`,
+    VALUES ('KN-' || reloop.code_suffix(nextval('reloop.complaint_code_seq')), $1,$2,$3,$4,$5) RETURNING complaint_id, code, status, created_at`,
     [s.submission_id, role, userId, body.reason, body.description]);
   if (body.photoBase64) {
     const file = await saveEncrypted('complaints', c.complaint_id, Buffer.from(body.photoBase64, 'base64'));

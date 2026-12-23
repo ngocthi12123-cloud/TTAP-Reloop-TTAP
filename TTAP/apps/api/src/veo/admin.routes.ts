@@ -118,9 +118,10 @@ export async function veoAdminRoutes(app: FastifyInstance, ctx: VeoCtx) {
       if (missing.length) throw unprocessable('docs_missing', `Còn thiếu ảnh: ${missing.join(', ')}. Hãy từ chối để tài xế bổ sung.`);
     }
     const status = b.decision === 'approve' ? 'active' : 'rejected';
-    await db.query(`UPDATE veo.drivers SET status = $2, reviewed_at = now(), reviewed_by = $3, review_note = $4, docs_checked_at = now(),
-        rating = CASE WHEN $2 = 'active' THEN 5.0 ELSE rating END WHERE user_id = $1`,
+    const reviewed = await db.query(`UPDATE veo.drivers SET status = $2, reviewed_at = now(), reviewed_by = $3, review_note = $4, docs_checked_at = now(),
+        rating = CASE WHEN $2 = 'active' THEN 5.0 ELSE rating END WHERE user_id = $1 AND status = 'pending'`,
       [userId, status, s.name, b.decision === 'reject' ? b.note!.trim() : null]);
+    if (!reviewed.rowCount) throw conflict('not_pending', 'Hồ sơ không còn ở trạng thái chờ duyệt');
     await ctx.notifyUser(db, userId, b.decision === 'approve' ? 'Hồ sơ tài xế đã được duyệt' : 'Hồ sơ tài xế chưa được duyệt',
       b.decision === 'approve' ? 'Chào mừng anh/chị đến với TTAP. Bật kết nối để bắt đầu nhận chuyến.' : `Lý do: ${b.note!.trim()}. Bổ sung rồi gửi lại hồ sơ trong app.`, {});
     return { userId, status };

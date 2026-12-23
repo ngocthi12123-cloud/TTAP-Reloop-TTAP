@@ -123,8 +123,10 @@ export async function veoPaymentRoutes(app: FastifyInstance, ctx: VeoCtx) {
   // ---------- Khách: mã giảm chuyến (đổi từ điểm ReLoop) ----------
   app.get('/promos', async (req) => {
     const me = await requireVeo(req, 'customer');
-    const promos = await many(db, `SELECT code, title, discount_vnd AS "discountVnd", discount_pct AS "discountPct", max_vnd AS "maxVnd", valid_to AS "validTo", source
-      FROM veo.promo_codes WHERE user_id = $1 AND used_at IS NULL AND used_trip_id IS NULL AND valid_to >= current_date ORDER BY valid_to`, [me.sub]);
+    const promos = await many(db, `SELECT code, title, discount_vnd AS "discountVnd", discount_pct AS "discountPct", max_vnd AS "maxVnd", valid_to AS "validTo", source, vehicle_scope AS "vehicleScope"
+      FROM veo.promo_codes WHERE user_id = $1 AND used_at IS NULL AND used_trip_id IS NULL AND valid_to >= (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+        AND (discount_vnd > 0 OR (discount_vnd IS NULL AND discount_pct BETWEEN 1 AND 100 AND coalesce(max_vnd,1) > 0))
+      ORDER BY valid_to, created_at, code`, [me.sub]);
     return { promos: promos.map(row => ({ ...row, title: displayLabel(row.title) })) };
   });
 

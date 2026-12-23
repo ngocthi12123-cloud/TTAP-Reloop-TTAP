@@ -48,6 +48,7 @@ export type Trip = {
   vehicleType: string; vehicleName: string; pickup: Point; dropoff: Point; distanceKm: number; fare: number; createdAt: string;
   discount: number; total: number; promoCode: string | null; paymentMethod: 'cash' | 'transfer'; paid: boolean; refundStatus?: 'pending' | 'reversed' | null;
   hasBattery: boolean;
+  batterySyncPending?: boolean;
   battery: null | { submissionId: string; code: string; status: string; statusLabel: string; totalCount: number; estimatedGrams: number; qrCode: string | null };
   /** Tài xế chuyến này không nhận pin: lượt gửi về "Chờ ghép", tự gửi kèm lần đặt xe sau */
   batteryHeld?: null | { submissionId: string; code: string | null; reason: string; at: string };
@@ -58,7 +59,7 @@ export type Trip = {
 };
 /** Lượt pin "Chờ ghép" của khách (tài xế chuyến trước không nhận) */
 export type HeldBattery = { submissionId: string; code: string; totalCount: number; estimatedGrams: number; estimatedPoints: number; heldReason: string | null; heldAt: string | null };
-export type Promo = { code: string; title: string; discountVnd: number | null; discountPct: number | null; maxVnd: number | null; validTo: string; source: string };
+export type Promo = { vehicleScope: 'all' | 'bike' | 'car'; code: string; title: string; discountVnd: number | null; discountPct: number | null; maxVnd: number | null; validTo: string; source: string };
 export type Payment = {
   tripId: string; code: string; method: 'cash' | 'transfer'; amount: number; paid: boolean; paidAt: string | null; status: Trip['status']; refundStatus?: 'pending' | 'reversed' | null; canSimulate: boolean; unavailable?: boolean;
   vietqr: null | { demo: boolean; payload: string; bankName: string; account: string; accountName: string; amount: number; memo: string };

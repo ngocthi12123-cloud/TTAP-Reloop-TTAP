@@ -5,7 +5,7 @@ import { many, one, withTx } from '../db.js';
 import { AppError, conflict, forbidden, notFound } from '../lib/errors.js';
 import { requireVeo } from '../lib/tokens.js';
 import type { VeoCtx } from './context.js';
-import { DISPATCH, dispatchTrip, expireStaleOffers, holdBattery } from './dispatch.js';
+import { DISPATCH, dispatchTrip, expireStaleOffers, readTripBattery, syncBattery } from './dispatch.js';
 import { VEHICLE_NAME, type VehicleType } from './pricing.js';
 import { settleCash, settleTransfer } from './payment.js';
 
@@ -102,7 +102,7 @@ export async function veoDriverRoutes(app: FastifyInstance, ctx: VeoCtx) {
     const ttlMs = DISPATCH.offerTtlSec * 1000;
     const offers = await Promise.all(rows.map(async (t) => ({
       offerId: t.offer_id, trip: await tripView(t),
-      expiresAtMs: new Date(t.offered_at).getTime() + ttlMs
+      expiresAtMs: Math.min(new Date(t.offered_at).getTime() + ttlMs, new Date(t.created_at).getTime() + DISPATCH.searchTimeoutSec * 1000)
     })));
     // Dùng cùng đồng hồ PostgreSQL với lệnh nhận chuyến, kể cả khi giờ điện thoại bị lệch.
     const serverNowMs = offers.length
@@ -121,8 +121,9 @@ export async function veoDriverRoutes(app: FastifyInstance, ctx: VeoCtx) {
       // Hai lời mời khác nhau có thể cùng đến trước lần bấm nhận đầu tiên.
       const d = await one(tx, 'SELECT online, status, vehicle_type FROM veo.drivers WHERE user_id = $1 FOR UPDATE', [me.sub]);
       const o = await one(tx, `SELECT o.*, t.status AS trip_status, t.vehicle_type, t.code, t.reloop_submission_id, t.customer_id,
-        o.created_at <= clock_timestamp() - make_interval(secs => $3) AS expired FROM veo.trip_offers o
-        JOIN veo.trips t ON t.id = o.trip_id WHERE o.id = $1 AND o.driver_id = $2 FOR UPDATE OF t, o`, [id, me.sub, DISPATCH.offerTtlSec]);
+        (o.created_at <= clock_timestamp() - make_interval(secs => $3)
+        OR t.created_at <= clock_timestamp() - make_interval(secs => $4)) AS expired FROM veo.trip_offers o
+        JOIN veo.trips t ON t.id = o.trip_id WHERE o.id = $1 AND o.driver_id = $2 FOR UPDATE OF t, o`, [id, me.sub, DISPATCH.offerTtlSec, DISPATCH.searchTimeoutSec]);
       if (!o) throw notFound('Không tìm thấy đơn');
       if (o.status !== 'pending' || o.trip_status !== 'searching') throw conflict('offer_expired', 'Đơn đã hết hạn hoặc đã có tài xế khác nhận');
       const busy = await one(tx, `SELECT 1 FROM veo.trips WHERE driver_id = $1 AND status IN ('assigned','arrived','in_progress')`, [me.sub]);
@@ -135,10 +136,14 @@ export async function veoDriverRoutes(app: FastifyInstance, ctx: VeoCtx) {
       } else if (o.reloop_submission_id) {
         // Tài xế vừa hết túi / tắt nhận pin sau khi có đơn: vẫn nhận chuyến, lượt gửi pin về "Chờ ghép"
         const r = await ctx.reloop('POST', '/integration/v1/trips/driver-assigned', { externalTripId: o.code, externalDriverId: me.sub }).catch(() => null);
-        if (!r || r.status >= 400) holdReason = r?.body?.details?.reason ?? r?.body?.message ?? 'Tài xế chuyến này không nhận pin';
+        if (r?.status === 422 && r.body?.code === 'driver_not_eligible') holdReason = r.body.details?.reason ?? 'Tài xế chuyến này không nhận pin';
+        else if (r?.status === 404 && (await readTripBattery(ctx, { code: o.code, reloop_submission_id: o.reloop_submission_id }))?.released) {
+          await tx.query('UPDATE veo.trips SET reloop_submission_id = NULL WHERE id = $1', [o.trip_id]);
+        } else if (r?.status !== 200 || r.body?.ok !== true) throw conflict('battery_unavailable', 'Chưa xác nhận được lượt gửi pin với ReLoop. Hãy thử nhận lại.');
       }
       await tx.query(`UPDATE veo.trip_offers SET status = 'accepted' WHERE id = $1`, [id]);
-      await tx.query(`UPDATE veo.trips SET status = 'assigned', driver_id = $2, updated_at = now() WHERE id = $1`, [o.trip_id, me.sub]);
+      await tx.query(`UPDATE veo.trips SET status = 'assigned', driver_id = $2, updated_at = now(), battery_sync = $3 WHERE id = $1`,
+        [o.trip_id, me.sub, holdReason ? JSON.stringify({ action: 'hold', reason: holdReason }) : null]);
       const profile = await one(tx, `SELECT u.name, d.plate FROM veo.users u JOIN veo.drivers d ON d.user_id = u.id WHERE u.id = $1`, [me.sub]);
       await ctx.notifyUser(tx, o.customer_id, 'Đã có tài xế', `${profile.name} · ${profile.plate} đang đến điểm đón`, { tripId: o.trip_id });
       const pending = await many(tx, `UPDATE veo.trip_offers SET status = 'expired'
@@ -149,7 +154,7 @@ export async function veoDriverRoutes(app: FastifyInstance, ctx: VeoCtx) {
       await dispatchTrip(ctx, other.trip_id).catch((err) => app.log.warn({ err }, 'Lỗi ghép lại chuyến'));
     }
     if (!o) throw conflict('offer_expired', 'Đơn đã quá hạn, tài xế đang bận hoặc xe không phù hợp');
-    if (holdReason) await holdBattery(ctx, { id: o.trip_id, code: o.code, reloop_submission_id: o.reloop_submission_id }, holdReason);
+    if (holdReason) await syncBattery(ctx, o.trip_id);
     if (bagFull) await ctx.reloop('PATCH', `/integration/v1/drivers/${encodeURIComponent(me.sub)}/shift`, { acceptingPins: false }).catch(() => null);
     return currentTrip(me.sub, o.trip_id);
   });
@@ -187,9 +192,10 @@ export async function veoDriverRoutes(app: FastifyInstance, ctx: VeoCtx) {
         throw conflict('payment_required','Chờ khách thanh toán VietQR hoặc đổi sang tiền mặt trước khi bắt đầu.');
       }
       if (step === 'start' && t.reloop_submission_id) {
-        // Chuyến có pin: phải quét túi hoặc từ chối nhận trước khi chạy
-        const r = await ctx.reloop('GET', `/integration/v1/trips/${encodeURIComponent(t.code)}/battery`);
-        if (r.status < 400 && r.body.hasBattery && r.body.submission.status === 'waiting_driver') {
+        const state = await readTripBattery(ctx, t);
+        if (t.battery_sync || !state || (!state.released && !['waiting_driver', 'picked_up', 'rejected', 'deposited', 'completed', 'on_hold', 'not_credited'].includes(state.submission.status)))
+          throw conflict('battery_unavailable', 'Chưa xác nhận được trạng thái pin với ReLoop. Hãy thử lại sau.');
+        if (state.submission?.status === 'waiting_driver') {
           throw conflict('battery_pending', 'Hãy quét tem túi nhận pin, hoặc từ chối nhận pin, trước khi bắt đầu chuyến');
         }
       }
@@ -215,18 +221,16 @@ export async function veoDriverRoutes(app: FastifyInstance, ctx: VeoCtx) {
 
   async function tripView(t: any) {
     const cust = await one(db, 'SELECT name, phone FROM veo.users WHERE id = $1', [t.customer_id]);
-    let battery = null;
-    if (t.reloop_submission_id) {
-      const r = await ctx.reloop('GET', `/integration/v1/trips/${encodeURIComponent(t.code)}/battery`);
-      if (r.status < 400 && r.body.hasBattery) battery = r.body.submission;
-    }
+    const state = t.reloop_submission_id && !t.battery_sync ? await readTripBattery(ctx, t) : null;
+    const battery = state?.submission ?? null;
+    const batteryUnavailable = !!t.reloop_submission_id && !state;
     return {
       id: t.id, code: t.code, status: t.status, vehicleType: t.vehicle_type, vehicleName: VEHICLE_NAME[t.vehicle_type as VehicleType],
       pickup: t.pickup, dropoff: t.dropoff, distanceKm: t.distance_km, fare: t.fare,
       discount: t.discount_vnd ?? 0, total: t.fare - (t.discount_vnd ?? 0), paymentMethod: t.payment_method, paid: !!t.paid_at,
       customer: { name: cust.name, phoneMasked: cust.phone.replace(/^(\d{3})\d{4}/, '$1****') },
       unreadMessages: (await one<{ n: number }>(db, `SELECT count(*)::int AS n FROM veo.trip_messages WHERE trip_id = $1 AND sender_id <> $2 AND read_at IS NULL`, [t.id, t.driver_id ?? t.customer_id]))!.n,
-      hasBattery: !!battery, battery
+      hasBattery: !!battery || batteryUnavailable, batteryUnavailable, battery
     };
   }
 }

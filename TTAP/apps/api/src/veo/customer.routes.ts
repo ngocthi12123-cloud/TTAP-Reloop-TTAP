@@ -7,7 +7,7 @@ import { requireVeo, signLinkToken } from '../lib/tokens.js';
 import { MINIAPPS, type MiniappId, type VeoCtx } from './context.js';
 import { reversePlace, searchPlaces } from './places.js';
 import { fareFor, fareOptions, routeKm, VEHICLE_NAME, type VehicleType } from './pricing.js';
-import { dispatchTrip, expireStaleOffers } from './dispatch.js';
+import { dispatchTrip, expireStaleOffers, syncBattery } from './dispatch.js';
 
 const pointSchema = z.object({ name: z.string().min(1), lat: z.number(), lng: z.number() });
 
@@ -98,9 +98,13 @@ export async function veoCustomerRoutes(app: FastifyInstance, ctx: VeoCtx) {
       const fare = fareFor(body.vehicleType, km);
       let discount = 0; let promo: string | null = null;
       if (body.promoCode) {
-        const p = await one(tx, `SELECT * FROM veo.promo_codes WHERE code = $1 AND user_id = $2 AND used_at IS NULL AND used_trip_id IS NULL AND valid_to >= current_date FOR UPDATE`, [body.promoCode, me.sub]);
+        const p = await one(tx, `SELECT * FROM veo.promo_codes WHERE code = $1 AND user_id = $2 AND used_at IS NULL AND used_trip_id IS NULL AND valid_to >= (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date FOR UPDATE`, [body.promoCode, me.sub]);
         if (!p) throw unprocessable('invalid_promo', 'Mã giảm giá không hợp lệ hoặc đã dùng');
+        const scope = body.vehicleType === 'bike' ? 'bike' : 'car';
+        if (p.vehicle_scope !== 'all' && p.vehicle_scope !== scope)
+          throw unprocessable('promo_vehicle_mismatch', 'Mã giảm giá không áp dụng cho loại xe này. Chọn mã khác hoặc bỏ mã.');
         discount = Math.min(fare, p.discount_vnd ?? Math.min(Math.round(fare * (p.discount_pct ?? 0) / 100), p.max_vnd ?? fare));
+        if (!(discount > 0)) throw unprocessable('invalid_promo', 'Mã không có giá trị giảm. Hãy chọn mã khác.');
         promo = p.code;
       }
       const trip = await one(tx, `INSERT INTO veo.trips (customer_id, vehicle_type, pickup, dropoff, distance_km, fare, status, reloop_submission_id, payment_method, promo_code, discount_vnd)
@@ -108,15 +112,21 @@ export async function veoCustomerRoutes(app: FastifyInstance, ctx: VeoCtx) {
         [me.sub, body.vehicleType, JSON.stringify(body.pickup), JSON.stringify(body.dropoff), km, fare, submissionId, body.paymentMethod, promo, discount]);
       if (body.paymentMethod==='transfer' && fare===discount)
         await tx.query("UPDATE veo.trips SET paid_at=now(),payment_ref='COVERED' WHERE id=$1",[trip.id]);
+      if (submissionId) await tx.query(`UPDATE veo.trips SET battery_sync = '{"action":"book"}' WHERE id = $1`, [trip.id]);
       if (promo) await tx.query('UPDATE veo.promo_codes SET used_trip_id = $2 WHERE code = $1', [promo, trip.id]);
       return trip;
     });
     if (submissionId) {
-      // FR-21: báo ReLoop "chuyến có gửi pin"
-      const r = await ctx.reloop('POST', '/integration/v1/trips/battery-booked', { externalTripId: trip.code, externalCustomerId: me.sub, submissionId });
-      if (r.status >= 400) {
-        await db.query('UPDATE veo.trips SET reloop_submission_id = NULL WHERE id = $1', [trip.id]);
-        app.log.warn({ status: r.status, body: r.body }, 'ReLoop từ chối gắn lượt gửi, chuyến tiếp tục không kèm pin');
+      const r = await ctx.reloop('POST', '/integration/v1/trips/battery-booked',
+        { externalTripId: trip.code, externalCustomerId: me.sub, submissionId }).catch(() => null);
+      const ok = r?.status === 200 && r.body?.accepted === true && r.body.submission?.id === submissionId;
+      const confirmed = ok && await db.query(`UPDATE veo.trips SET battery_sync = NULL WHERE id = $1
+        AND status = 'searching' AND battery_sync->>'action' = 'book'`, [trip.id]);
+      if (!confirmed || !confirmed.rowCount) {
+        await db.query(`UPDATE veo.trips SET status = 'cancelled', battery_sync = '{"action":"cancel"}', updated_at = now()
+          WHERE id = $1 AND status = 'searching' AND battery_sync->>'action' = 'book'`, [trip.id]);
+        await syncBattery(ctx, trip.id);
+        throw conflict('battery_booking_failed', 'Chưa xác nhận được lượt gửi pin. Chuyến chưa được đặt. Hãy kiểm tra lượt gửi rồi thử lại.');
       }
     }
     await dispatchTrip(ctx, trip.id);
@@ -153,6 +163,7 @@ export async function veoCustomerRoutes(app: FastifyInstance, ctx: VeoCtx) {
       const refund=t.payment_method==='transfer' && t.paid_at && t.fare>t.discount_vnd
         ? (t.payment_simulated ? 'reversed' : 'pending') : null;
       await tx.query(`UPDATE veo.trips SET status='cancelled',updated_at=now(),refund_status=$2,
+        battery_sync=CASE WHEN reloop_submission_id IS NOT NULL THEN '{"action":"cancel"}'::jsonb END,
         refund_requested_at=CASE WHEN $2::text IS NOT NULL THEN now() END WHERE id=$1`, [id,refund]);
       if (refund) await ctx.notifyUser(tx,me.sub,'Đã hủy chuyến '+t.code,refund==='reversed'
         ? 'Đã hoàn tác thanh toán thử nghiệm. Không phát sinh giao dịch ngân hàng.'
@@ -161,7 +172,7 @@ export async function veoCustomerRoutes(app: FastifyInstance, ctx: VeoCtx) {
       if (t.driver_id) await ctx.notifyUser(tx, t.driver_id, 'Khách đã hủy chuyến', `Chuyến ${t.code} đã bị hủy`, { tripId: id });
       return t;
     });
-    if (t.reloop_submission_id) await ctx.reloop('POST', '/integration/v1/trips/cancelled', { externalTripId: t.code });
+    if (t.reloop_submission_id) await syncBattery(ctx, id);
     return getTrip(id, me.sub);
   });
 
@@ -217,21 +228,25 @@ export async function veoCustomerRoutes(app: FastifyInstance, ctx: VeoCtx) {
     // Tài xế chuyến này không nhận pin → app khách hiện rõ, lượt gửi đang "Chờ ghép"
     let batteryHeld: null | { submissionId: string; code: string | null; reason: string; at: string } = t.battery_note
       ? { submissionId: t.battery_note.submissionId, code: t.battery_note.code, reason: t.battery_note.reason, at: t.battery_note.at } : null;
-    if (withBattery && t.reloop_submission_id) {
+    let batterySyncPending = !!t.battery_sync;
+    let released = false;
+    if (withBattery && t.reloop_submission_id && !batterySyncPending && t.status !== 'cancelled') {
       const r = await ctx.reloop('GET', `/integration/v1/trips/${encodeURIComponent(t.code)}/battery`).catch(() => null);
-      if (r && r.status < 400 && r.body.hasBattery) {
+      if (r?.status === 200 && r.body?.hasBattery === true && r.body.submission?.id === t.reloop_submission_id) {
         const s = r.body.submission;
         battery = { submissionId: s.id, code: s.code, status: s.status, statusLabel: s.statusLabel, totalCount: s.totalCount, estimatedGrams: s.estimatedGrams, qrCode: s.qrCode };
-      } else if (r && r.status < 400 && r.body.held) {
+      } else if (r?.status === 200 && r.body?.hasBattery === false && r.body.held?.submissionId === t.reloop_submission_id) {
         batteryHeld = r.body.held;
-      }
+      } else if (r?.status === 200 && r.body?.hasBattery === false && r.body.releasedId === t.reloop_submission_id) {
+        released = true;
+      } else batterySyncPending = true;
     }
     return {
       id: t.id, code: t.code, status: t.status, vehicleType: t.vehicle_type, vehicleName: VEHICLE_NAME[t.vehicle_type as VehicleType],
       pickup: t.pickup, dropoff: t.dropoff, distanceKm: t.distance_km, fare: t.fare, createdAt: t.created_at,
       discount: t.discount_vnd ?? 0, total: t.fare - (t.discount_vnd ?? 0), promoCode: t.promo_code, paymentMethod: t.payment_method, paid: !!t.paid_at, refundStatus:t.refund_status,
       unreadMessages: withBattery ? (await one<{ n: number }>(db, `SELECT count(*)::int AS n FROM veo.trip_messages WHERE trip_id = $1 AND sender_id <> $2 AND read_at IS NULL`, [t.id, customerId]))!.n : 0,
-      hasBattery: !!t.reloop_submission_id && !batteryHeld, battery, batteryHeld, dispatchPriority: t.dispatch_priority ?? null,
+      hasBattery: !!t.reloop_submission_id && !batteryHeld && !released && t.status !== 'cancelled', batterySyncPending, battery, batteryHeld, dispatchPriority: t.dispatch_priority ?? null,
       driver: t.driver_id ? { name: t.driver_name, vehicleName: t.vehicle_name, plate: t.plate, rating: t.rating, lat: t.driver_lat, lng: t.driver_lng } : null
     };
   }

@@ -201,9 +201,10 @@ export async function reloopAdminRoutes(app: FastifyInstance, { db, notify, veo 
       throw conflict('quiz_below_pass', `Tài xế mới đúng ${score} câu, cần ít nhất ${cfg.quiz_pass_score}/${p.quiz_total ?? QUIZ.length} mới duyệt được. Hãy từ chối để tài xế làm lại.`);
     }
     if (decision === 'reject' && (note?.trim().length ?? 0) < 3) throw unprocessable('note_required', 'Hãy ghi lý do từ chối để tài xế biết cần làm gì');
-    await db.query(`UPDATE reloop.driver_program SET status = $2, reviewed_by = $3, reviewed_at = now(), updated_at = now(), review_note = $5,
-        cert_expires_at = CASE WHEN $2 = 'active' THEN now() + make_interval(days => $4) END WHERE driver_id = $1`,
+    const reviewed = await db.query(`UPDATE reloop.driver_program SET status = $2, reviewed_by = $3, reviewed_at = now(), updated_at = now(), review_note = $5,
+        cert_expires_at = CASE WHEN $2 = 'active' THEN now() + make_interval(days => $4) END WHERE driver_id = $1 AND status = 'pending_review'`,
       [driverId, decision === 'approve' ? 'active' : 'rejected', admin.admin_id, cfg.cert_valid_days, decision === 'reject' ? note!.trim() : null]);
+    if (!reviewed.rowCount) throw conflict('not_pending', 'Hồ sơ không ở trạng thái chờ duyệt');
     await audit(db, `admin:${admin.admin_id}`, `driver.${decision === 'approve' ? 'approved' : 'rejected'}`, 'driver_program', driverId, { note, score }, admin.admin_id);
     await notify(p.external_driver_id, decision === 'approve' ? 'Đã duyệt tham gia ReLoop' : 'Hồ sơ ReLoop chưa được duyệt',
       decision === 'approve'
@@ -558,7 +559,7 @@ export async function reloopAdminRoutes(app: FastifyInstance, { db, notify, veo 
   app.post('/admin/collector/orders/:id/collect', async (req) => {
     const me = await requireAdmin(req, db, { collector: 'only' });
     const { id } = z.object({ id: z.uuid() }).parse(req.params);
-    const b = z.object({ binQr: z.string().trim().min(3), removedKg: z.number().min(0).max(1000) }).parse(req.body);
+    const b = z.object({ binQr: z.string().trim().min(3), removedKg: z.number().min(0.001, 'Nhập khối lượng thu gom từ 0,001 kg').max(1000) }).parse(req.body);
     await withTx(db, async (tx) => {
       const o = await one(tx, `SELECT o.*, b.qr_code, b.fill_grams, c.name AS collector_name FROM reloop.collection_order o JOIN reloop.bin b USING (bin_id)
         JOIN reloop.collector c USING (collector_id) WHERE o.order_id = $1 AND o.collector_id = $2 FOR UPDATE OF o, b`, [id, me.collector_id]);
@@ -580,7 +581,7 @@ export async function reloopAdminRoutes(app: FastifyInstance, { db, notify, veo 
   app.post('/admin/bins/:id/cleanings', async (req, reply) => {
     const admin = await requireAdmin(req, db);
     const { id } = z.object({ id: z.string() }).parse(req.params);
-    const b = z.object({ removedKg: z.number().min(0).max(1000), collector: z.string().max(120).optional() }).parse(req.body);
+    const b = z.object({ removedKg: z.number().min(0.001, 'Nhập khối lượng thu gom từ 0,001 kg').max(1000), collector: z.string().max(120).optional() }).parse(req.body);
     const out = await withTx(db, async (tx) => {
       const bin = await one(tx, 'SELECT * FROM reloop.bin WHERE bin_id = $1 FOR UPDATE', [id]);
       if (!bin) throw notFound('Không có thùng');
@@ -623,7 +624,7 @@ export async function reloopAdminRoutes(app: FastifyInstance, { db, notify, veo 
     const admin = await requireAdmin(req, db);
     const body = configSchema.parse(req.body);
     const merged = { ...(await getConfig(db)), ...body };
-    if (merged.weigh_review_pct < merged.weigh_match_pct) throw unprocessable('invalid_threshold', 'Ngưỡng "chờ xem xét" phải lớn hơn ngưỡng "khớp"');
+    if (merged.weigh_review_pct <= merged.weigh_match_pct) throw unprocessable('invalid_threshold', 'Ngưỡng "chờ xem xét" phải lớn hơn ngưỡng "khớp"');
     const v = await withTx(db, async (tx) => {
       for (const [k, val] of Object.entries(body)) await tx.query(`INSERT INTO reloop.config (key, value, updated_at) VALUES ($1,$2,now()) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`, [k, JSON.stringify(val)]);
       const n = await one<{ v: number }>(tx, 'SELECT coalesce(max(version),0)::int + 1 AS v FROM reloop.config_version');
@@ -664,16 +665,17 @@ export async function reloopAdminRoutes(app: FastifyInstance, { db, notify, veo 
   // =====================================================================
   app.get('/admin/vouchers', async (req) => {
     await requireAdmin(req, db);
-    const rows = await many(db, `SELECT v.*, count(r.*)::int AS redeemed, count(r.*) FILTER (WHERE r.used_at IS NOT NULL)::int AS used,
+    const rows = await many(db, `SELECT v.*, CASE WHEN v.valid_to < (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date THEN 'expired'
+        WHEN v.quantity_left = 0 THEN 'sold_out' ELSE v.status END AS effective_status, count(r.*)::int AS redeemed, count(r.*) FILTER (WHERE r.used_at IS NOT NULL)::int AS used,
         count(r.*) FILTER (WHERE r.created_at >= date_trunc('month', now()))::int AS month_redeemed
       FROM reloop.voucher v LEFT JOIN reloop.voucher_redemption r USING (voucher_id) GROUP BY v.voucher_id ORDER BY v.status, v.valid_to`);
     const pts = await one(db, `SELECT coalesce(-sum(delta),0)::int AS p FROM reloop.point_entry WHERE kind = 'redeem'`);
     return {
-      stats: { open: rows.filter((v) => v.status === 'open' && new Date(v.valid_to) >= new Date()).length, monthRedeemed: rows.reduce((a, v) => a + v.month_redeemed, 0),
+      stats: { open: rows.filter((v) => v.effective_status === 'open').length, monthRedeemed: rows.reduce((a, v) => a + v.month_redeemed, 0),
         redeemed: rows.reduce((a, v) => a + v.redeemed, 0), used: rows.reduce((a, v) => a + v.used, 0), pointsRedeemed: pts.p },
       vouchers: rows.map((v) => ({ id: v.voucher_id, name: displayLabel(v.name), sponsor: displaySponsor(v.voucher_id, v.sponsor), kind: v.kind, pointsCost: v.points_cost, valueVnd: v.value_vnd,
         quantityTotal: v.quantity_total, quantityLeft: v.quantity_left, redeemed: v.redeemed, used: v.used, validTo: v.valid_to, conditions: displayLabel(v.conditions),
-        status: new Date(v.valid_to) < new Date(new Date().toDateString()) ? 'expired' : v.quantity_left === 0 ? 'sold_out' : v.status }))
+        status: v.effective_status, vehicleScope: v.vehicle_scope, discountPct: v.discount_pct }))
     };
   });
 
@@ -682,12 +684,19 @@ export async function reloopAdminRoutes(app: FastifyInstance, { db, notify, veo 
     const v = z.object({
       name: z.string().min(3).max(120), sponsor: z.string().min(2).max(80), kind: z.enum(['ride_discount', 'partner']),
       pointsCost: z.number().int().min(1).max(1_000_000), valueVnd: z.number().int().min(0).max(10_000_000),
+      vehicleScope: z.enum(['all', 'bike', 'car']).default('all'),
+      discountPct: z.number().int().min(1).max(100).nullable().default(null),
       quantity: z.number().int().min(1).max(1_000_000).nullable(), validTo: z.iso.date(), conditions: z.string().max(300).optional()
     }).parse(req.body);
-    if (new Date(v.validTo) < new Date(new Date().toDateString())) throw unprocessable('invalid_date', 'Hạn dùng phải từ hôm nay trở đi');
+    if (v.kind === 'ride_discount' && v.valueVnd <= 0)
+      throw unprocessable('invalid_discount', 'Giá trị giảm hoặc mức trần phải lớn hơn 0 đồng.');
+    if (v.kind === 'partner' && (v.discountPct !== null || v.vehicleScope !== 'all'))
+      throw unprocessable('invalid_discount', 'Loại xe và tỷ lệ giảm chỉ dành cho voucher chuyến xe.');
+    const valid = await one(db, `SELECT $1::date >= (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date AS ok`, [v.validTo]);
+    if (!valid?.ok) throw unprocessable('invalid_date', 'Hạn dùng phải từ hôm nay trở đi');
     const id = `V-${randomUUID().slice(0, 6).toUpperCase()}`;
-    await db.query(`INSERT INTO reloop.voucher (voucher_id, name, sponsor, kind, points_cost, value_vnd, quantity_total, quantity_left, valid_to, conditions)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$7,$8,$9)`, [id, v.name, v.sponsor, v.kind, v.pointsCost, v.valueVnd, v.quantity, v.validTo, v.conditions ?? null]);
+    await db.query(`INSERT INTO reloop.voucher (voucher_id, name, sponsor, kind, points_cost, value_vnd, quantity_total, quantity_left, valid_to, conditions, vehicle_scope, discount_pct)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$7,$8,$9,$10,$11)`, [id, v.name, v.sponsor, v.kind, v.pointsCost, v.valueVnd, v.quantity, v.validTo, v.conditions ?? null, v.vehicleScope, v.discountPct]);
     await audit(db, `admin:${admin.admin_id}`, 'voucher.imported', 'voucher', id, { name: v.name, quantity: v.quantity }, admin.admin_id);
     reply.code(201);
     return { id, ...v };

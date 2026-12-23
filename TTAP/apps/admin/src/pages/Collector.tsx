@@ -106,10 +106,10 @@ function CollectModal({ o, onClose, onDone }: { o: Order; onClose: () => void; o
       </div>
       {scanError && <div role="alert" className="error">{scanError}</div>}
       <Field label="Khối lượng đã lấy (kg)" hint={`Theo cân của thùng: ${kg(o.bin.fillGrams)}. Sửa nếu cân xe tải ra số khác.`}>
-        <input className="input" type="number" step="0.1" min="0" value={removed} onChange={(e) => setRemoved(e.target.value)} />
+        <input className="input" type="number" min="0.001" max="1000" step="0.001" required value={removed} onChange={(e) => setRemoved(e.target.value)} />
       </Field>
       <Err e={a.err} />
-      <button className="btn" disabled={a.busy || qr.trim().length < 3 || removed === ''}
+      <button className="btn" disabled={a.busy || qr.trim().length < 3 || !(Number(removed) >= 0.001 && Number(removed) <= 1000)}
         onClick={() => a.run(() => api('POST', `/collector/orders/${o.id}/collect`, { binQr: qr.trim(), removedKg: Number(removed) })).then((r) => r && onDone())}>
         Xác nhận đã thu gom
       </button>

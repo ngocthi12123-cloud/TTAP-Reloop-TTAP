@@ -8,7 +8,7 @@
   },
   "scripts": {
     "start": "node start.mjs",
-    "build": "tar -xzf ttap-web.tar.gz"
+    "build": "node build.mjs"
   },
   "dependencies": {
     "@fastify/cors": "^11.4.3",

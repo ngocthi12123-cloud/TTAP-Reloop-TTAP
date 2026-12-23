@@ -134,12 +134,17 @@ export async function reloopCustomerRoutes(app: FastifyInstance, { db, notify, v
   app.get('/vouchers', async (req) => {
     const me = await requireCustomer(req, db);
     const bal = await pointsBalance(db, me.customer_id);
-    const rows = await many(db, `SELECT * FROM reloop.voucher WHERE status = 'open' AND valid_to >= current_date ORDER BY kind DESC, points_cost`);
+    const rows = await many(db, `SELECT * FROM reloop.voucher WHERE status = 'open' AND valid_to >= (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date ORDER BY kind DESC, points_cost`);
     return {
       balance: bal.balance,
       vouchers: rows.map((v) => ({
         id: v.voucher_id, name: displayLabel(v.name), sponsor: displaySponsor(v.voucher_id, v.sponsor), kind: v.kind, pointsCost: v.points_cost, validTo: v.valid_to,
-        quantityLeft: v.quantity_left, conditions: displayLabel(v.conditions),
+        quantityLeft: v.quantity_left,
+        conditions: v.kind === 'ride_discount' ? [
+          v.vehicle_scope === 'bike' ? 'TTAP Bike' : v.vehicle_scope === 'car' ? 'TTAP Car' : 'Mọi loại xe',
+          v.discount_pct ? `Giảm ${v.discount_pct}%, tối đa ${v.value_vnd.toLocaleString('vi-VN')}đ` : `Giảm ${v.value_vnd.toLocaleString('vi-VN')}đ`,
+          displayLabel(v.conditions)
+        ].filter(Boolean).join(' · ') : displayLabel(v.conditions),
         canRedeem: bal.balance >= v.points_cost && (v.quantity_left === null || v.quantity_left > 0),
         reason: v.quantity_left === 0 ? 'Đã hết' : bal.balance < v.points_cost ? 'Thiếu điểm' : null
       }))
@@ -155,8 +160,8 @@ export async function reloopCustomerRoutes(app: FastifyInstance, { db, notify, v
     const { id } = z.object({ id: z.string() }).parse(req.params);
     const out = await withTx(db, async (tx) => {
       await tx.query('SELECT 1 FROM reloop.customer WHERE customer_id = $1 FOR UPDATE', [me.customer_id]);
-      const v = await one(tx, `SELECT *, to_char(valid_to, 'YYYY-MM-DD') AS valid_to_s FROM reloop.voucher WHERE voucher_id = $1 FOR UPDATE`, [id]);
-      if (!v || v.status !== 'open' || new Date(v.valid_to) < new Date(new Date().toDateString())) throw notFound('Voucher không còn mở');
+      const v = await one(tx, `SELECT *, valid_to >= (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date AS in_date, to_char(valid_to, 'YYYY-MM-DD') AS valid_to_s FROM reloop.voucher WHERE voucher_id = $1 FOR UPDATE`, [id]);
+      if (!v || v.status !== 'open' || !v.in_date) throw notFound('Voucher không còn mở');
       if (v.quantity_left !== null && v.quantity_left <= 0) throw conflict('sold_out', 'Voucher vừa hết. Bạn không bị trừ điểm, số dư giữ nguyên.');
       const bal = await pointsBalance(tx, me.customer_id);
       if (bal.balance < v.points_cost) throw unprocessable('insufficient_points', `Bạn cần ${v.points_cost} điểm, hiện có ${bal.balance} điểm`);
@@ -164,9 +169,12 @@ export async function reloopCustomerRoutes(app: FastifyInstance, { db, notify, v
       let code: string;
       if (v.kind === 'ride_discount') {
         // TTAP cấp mã giảm chuyến và tự áp cho khách. Lỗi ở đây làm hoàn tác toàn bộ giao dịch.
+        if (!Number.isInteger(v.value_vnd) || v.value_vnd <= 0)
+          throw unprocessable('invalid_discount', 'Voucher chưa có mức giảm hợp lệ. Điểm của bạn được giữ nguyên.');
         if (takeFault('promoIssueFail')) throw new AppError(502, 'promo_issue_failed', 'TTAP chưa cấp được mã. Điểm và kho voucher giữ nguyên, hãy thử lại sau.');
-        const r = await veo('POST', '/partner/v1/promo-codes', { requestId: rid, externalUserId: me.external_customer_id, title: displayLabel(v.name), voucherId: v.voucher_id, validTo: v.valid_to_s });
-        if (r.status >= 400) throw new AppError(502, 'promo_issue_failed', 'TTAP chưa cấp được mã. Điểm và kho voucher giữ nguyên, hãy thử lại sau.');
+        const r = await veo('POST', '/partner/v1/promo-codes', { requestId: rid, externalUserId: me.external_customer_id, title: displayLabel(v.name), voucherId: v.voucher_id, validTo: v.valid_to_s,
+          valueVnd: v.value_vnd, discountPct: v.discount_pct, vehicleScope: v.vehicle_scope });
+        if (r.status < 200 || r.status >= 300 || !r.body?.code) throw new AppError(502, 'promo_issue_failed', 'TTAP chưa cấp được mã. Điểm và kho voucher giữ nguyên, hãy thử lại sau.');
         code = r.body.code;
       } else {
         code = `RL-${rid.slice(0, 4).toUpperCase()}-${rid.slice(9, 13).toUpperCase()}`;
@@ -176,7 +184,7 @@ export async function reloopCustomerRoutes(app: FastifyInstance, { db, notify, v
       if (v.quantity_left !== null) await tx.query('UPDATE reloop.voucher SET quantity_left = quantity_left - 1 WHERE voucher_id = $1', [v.voucher_id]);
       await audit(tx, `customer:${me.customer_id}`, 'voucher.redeemed', 'voucher', v.voucher_id, { redemptionId: rid, points: v.points_cost });
       return { redemptionId: rid, code, voucher: displayLabel(v.name), kind: v.kind, points: v.points_cost, balance: bal.balance - v.points_cost,
-        message: v.kind === 'ride_discount' ? 'Mã đã gửi sang TTAP và tự áp cho chuyến tiếp theo.' : 'Đưa mã này cho đơn vị tài trợ khi sử dụng.' };
+        message: v.kind === 'ride_discount' ? 'Mã đã có trong TTAP. Khi đặt xe, ứng dụng tự chọn mã phù hợp giảm nhiều nhất. Bạn có thể đổi hoặc bỏ mã.' : 'Đưa mã này cho đơn vị tài trợ khi sử dụng.' };
     });
     reply.code(201);
     return out;
@@ -292,7 +300,7 @@ export async function reloopCustomerRoutes(app: FastifyInstance, { db, notify, v
       const ver = await configVersion(tx);
       const s = await one(tx, `
         INSERT INTO reloop.battery_submission (code, customer_id, status, safety_confirmed, safety_confirmed_at, estimated_grams, estimated_points, config_version)
-        VALUES ('S-' || to_char(now() AT TIME ZONE 'Asia/Ho_Chi_Minh', 'MMDD') || '-' || lpad(nextval('reloop.submission_code_seq')::text, 4, '0'),
+        VALUES ('S-' || to_char(now() AT TIME ZONE 'Asia/Ho_Chi_Minh', 'MMDD') || '-' || reloop.code_suffix(nextval('reloop.submission_code_seq')),
                 $1, 'draft', true, now(), $2, $3, $4)
         RETURNING submission_id, code`, [me.customer_id, ev.estimatedGrams, ev.estimatedPoints, ver]);
       for (const it of ev.items) {

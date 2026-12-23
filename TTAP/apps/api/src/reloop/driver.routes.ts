@@ -192,7 +192,7 @@ export async function reloopDriverRoutes(app: FastifyInstance, { db, notify }: {
     const open = await one(db, `SELECT code FROM reloop.bag_request WHERE driver_id = $1 AND status IN ('pending','ready')`, [me.driver_id]);
     if (open) throw conflict('open_request_exists', `Anh/chị đang có yêu cầu ${open.code} chưa xong`);
     const r = await one(db, `INSERT INTO reloop.bag_request (code, driver_id, quantity, point_id, note)
-      VALUES ('YC-' || lpad(nextval('reloop.bag_request_seq')::text, 4, '0'), $1, $2, $3, $4) RETURNING request_id`,
+      VALUES ('YC-' || reloop.code_suffix(nextval('reloop.bag_request_seq')), $1, $2, $3, $4) RETURNING request_id`,
       [me.driver_id, body.quantity, body.pointId, body.note?.trim() || null]);
     await audit(db, `driver:${me.driver_id}`, 'bag_request.created', 'bag_request', r.request_id, { quantity: body.quantity, pointId: body.pointId });
     reply.code(201);
@@ -319,7 +319,7 @@ export async function reloopDriverRoutes(app: FastifyInstance, { db, notify }: {
         if (n!.n >= 2) {
           const ex = await one(tx, `SELECT alert_id FROM reloop.fraud_alert WHERE rule = 'false_declaration' AND subject_type = 'customer' AND subject_id = $1 AND status = 'open'`, [s.customer_id]);
           if (!ex) await tx.query(`INSERT INTO reloop.fraud_alert (code, rule, subject_type, subject_id, score, evidence, submission_ids)
-            VALUES ('GL-' || lpad(nextval('reloop.fraud_code_seq')::text, 4, '0'), 'false_declaration', 'customer', $1, $2, $3, $4)`,
+            VALUES ('GL-' || reloop.code_suffix(nextval('reloop.fraud_code_seq')), 'false_declaration', 'customer', $1, $2, $3, $4)`,
             [s.customer_id, Math.min(100, 50 + n!.n * 10), JSON.stringify({ title: 'Khai báo sai nhiều lần', count: n!.n, days: 30 }), [id]]);
         }
       }

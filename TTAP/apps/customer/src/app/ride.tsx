@@ -27,8 +27,9 @@ export default function Ride() {
   const [regularPoint, setRegularPoint] = useState<string | null>(null);
   const regular = regularPoint === pointKey;
   const [method, setMethod] = useState<Method>('cash');
-  const [promos, setPromos] = useState<Promo[]>([]);
-  const [promo, setPromo] = useState<Promo | null>(null);
+  const [allPromos, setPromos] = useState<Promo[] | null>(null);
+  // undefined = tự chọn theo giá, null = khách đã chủ động bỏ mã.
+  const [choice, setPromo] = useState<Promo | null | undefined>(undefined);
   const [sheet, setSheet] = useState<'pay' | 'promo' | null>(null);
   // Lượt pin "Chờ ghép" từ chuyến trước: mặc định tự gửi kèm chuyến này
   const [attachHeld, setAttachHeld] = useState(true);
@@ -44,7 +45,10 @@ export default function Ride() {
     api<Estimate>('POST', '/veo/fare-estimate', { pickup: draft.pickup, dropoff: draft.dropoff })
       .then(r => { if (active) { setEst(r); setErr(null); } })
       .catch(e => { if (active) { setEst(null); setErr(e.message); } });
-    api<{ promos: Promo[] }>('GET', '/veo/promos').then(r => { if (active) setPromos(r.promos); }).catch(() => {});
+    setPromos(null);
+    api<{ promos: Promo[] }>('GET', '/veo/promos').then(r => { if (active) setPromos(r.promos); }).catch(() => {
+      if (active) { setPromos([]); setErr('Chưa tải được mã giảm. Hãy kiểm tra giá trước khi đặt.'); }
+    });
     return () => { active = false; };
   }, [draft.pickup, draft.dropoff, quoteRetry]);
 
@@ -75,6 +79,11 @@ export default function Ride() {
   }, [draft.pickup.lat, draft.pickup.lng, pointKey]);
 
   const chosen = est?.options.find((o) => o.vehicleType === sel);
+  const scope = sel === 'bike' ? 'bike' : 'car';
+  const promos = (allPromos ?? []).filter(p => p.vehicleScope === 'all' || p.vehicleScope === scope);
+  const best = chosen ? promos.reduce<Promo | null>((prev, next) =>
+    !prev || promoDiscount(next, chosen.fare) > promoDiscount(prev, chosen.fare) ? next : prev, null) : null;
+  const promo = choice === null ? null : promos.find(p => p.code === choice?.code) ?? best;
   const discount = chosen && promo ? promoDiscount(promo, chosen.fare) : 0;
   const total = chosen ? chosen.fare - discount : 0;
   const battery = draft.battery;
@@ -87,7 +96,7 @@ export default function Ride() {
   }
 
   async function book() {
-    if (!draft.dropoff || submitting.current) return;
+    if (!draft.dropoff || submitting.current || (!uncertain && allPromos === null)) return;
     if (!uncertain && !battery && (!reloop || reloop.failed) && !regular) {
       setRegularPoint(pointKey);
       return;
@@ -227,7 +236,7 @@ export default function Ride() {
 
         <ErrorText>{err}</ErrorText>
         {!chosen && err ? <Button title="Tải lại giá chuyến" onPress={() => { setErr(null); setQuoteRetry(v => v + 1); }} />
-          : <Button title={uncertain ? 'Kiểm tra chuyến đã đặt' : chosen && regular && !battery && (!reloop || reloop.failed) ? `Xác nhận đặt xe không kèm pin · ${money(total)}` : chosen ? `Đặt ${chosen.name} · ${money(total)}${battery || heldOn ? ' · kèm pin' : ''}` : 'Đang tính giá…'} onPress={book} loading={busy} disabled={!chosen} />}
+          : <Button title={uncertain ? 'Kiểm tra chuyến đã đặt' : chosen && regular && !battery && (!reloop || reloop.failed) ? `Xác nhận đặt xe không kèm pin · ${money(total)}` : chosen ? `Đặt ${chosen.name} · ${money(total)}${battery || heldOn ? ' · kèm pin' : ''}` : 'Đang tính giá…'} onPress={book} loading={busy} disabled={!chosen || (!uncertain && allPromos === null)} />}
       </ScrollView>
 
       <Modal transparent visible={!!sheet} animationType="slide" onRequestClose={() => setSheet(null)}>
@@ -251,7 +260,7 @@ export default function Ride() {
             {sheet === 'promo' && (
               <>
                 <Text style={s.title}>Mã giảm của bạn</Text>
-                {!promos.length && <Text style={s.muted}>Chưa có mã. Đổi điểm Eco trong ReLoop để nhận mã giảm chuyến.</Text>}
+                {!promos.length && <Text style={s.muted}>Chưa có mã phù hợp với loại xe này.</Text>}
                 {promos.map((p) => {
                   const on = promo?.code === p.code;
                   return (

@@ -99,7 +99,10 @@ export default function TripScreen() {
       </View>
       <ScrollView style={s.sheet} contentContainerStyle={{ gap: 12, paddingBottom: 28 }}>
         {st.sub ? <Text style={s.muted}>{st.sub}</Text> : null}
-        {trip.status === 'searching' && trip.hasBattery && (
+        {trip.batterySyncPending && (
+          <Text style={s.heldText} accessibilityRole="alert">Đang xác nhận lượt gửi với ReLoop. Bạn giữ pin và chờ cập nhật trước khi giao cho tài xế nhé.</Text>
+        )}
+        {trip.status === 'searching' && trip.hasBattery && !trip.batterySyncPending && (
           <Text style={s.muted}>Chuyến có gửi pin: TTAP ưu tiên tài xế ReLoop đang bật nhận pin trong bán kính 3 km. Nếu không có, bạn vẫn có xe từ tài xế gần nhất và pin được giữ cho chuyến sau.</Text>
         )}
 

@@ -113,7 +113,7 @@ export function Vouchers() {
           <section key={v.code} className="card">
             <div className="row between"><b>{v.name}</b><span className={`pill ${v.usedAt ? 'pill-gray' : 'pill-green'}`}>{v.usedAt ? 'Đã dùng' : 'Chưa dùng'}</span></div>
             <span className="code">{v.code}</span>
-            <span className="xs muted">Đổi {dt(v.redeemedAt)} · {v.points} điểm · HSD {new Date(v.validTo).toLocaleDateString('vi-VN')}{v.kind === 'ride_discount' ? ' · tự áp vào chuyến TTAP' : ''}</span>
+            <span className="xs muted">Đổi {dt(v.redeemedAt)} · {v.points} điểm · HSD {new Date(v.validTo).toLocaleDateString('vi-VN')}{v.kind === 'ride_discount' ? ' · TTAP tự chọn mã phù hợp giảm nhiều nhất' : ''}</span>
           </section>
         ))
       )}

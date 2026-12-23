@@ -3,23 +3,25 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:
 
 // apps/api/src/config.ts
 var env = process.env;
+for (const name of ["DATABASE_URL","VEO_JWT_SECRET","MINIAPP_LINK_SECRET","RELOOP_JWT_SECRET","PARTNER_SECRET","BANK_WEBHOOK_SECRET","DATA_KEY"]) {
+  if (!env[name]) throw new Error(`Thiếu cấu hình ${name}. Hãy khởi động qua start.mjs.`);
+}
 var config = {
   port: Number(env.PORT ?? 4e3),
-  databaseUrl: env.DATABASE_URL ?? "postgres://postgres@127.0.0.1:5432/reloop_dev",
+  databaseUrl: env.DATABASE_URL,
   // Khóa ký phiên đăng nhập của app TTAP
-  veoJwtSecret: env.VEO_JWT_SECRET ?? "dev-veo-jwt-secret-change-me",
+  veoJwtSecret: env.VEO_JWT_SECRET,
   // Khóa TTAP dùng ký "link token" giao cho miniapp; ReLoop dùng cùng khóa để xác minh (FR-01).
   // Khi triển khai thật nên đổi sang khóa bất đối xứng (TTAP ký bằng khóa riêng, ReLoop xác minh bằng khóa công khai).
-  miniappLinkSecret: env.MINIAPP_LINK_SECRET ?? "dev-miniapp-link-secret-change-me",
+  miniappLinkSecret: env.MINIAPP_LINK_SECRET,
   // Khóa phiên của dịch vụ ReLoop
-  reloopJwtSecret: env.RELOOP_JWT_SECRET ?? "dev-reloop-jwt-secret-change-me",
+  reloopJwtSecret: env.RELOOP_JWT_SECRET,
   // Khóa HMAC cho API tích hợp hai chiều TTAP ↔ ReLoop (NFR-13)
-  partnerSecret: env.PARTNER_SECRET ?? "dev-partner-hmac-secret-change-me",
+  partnerSecret: env.PARTNER_SECRET,
   // Khi để trống, TTAP và ReLoop chạy chung một tiến trình và gọi nhau qua HTTP nội bộ (inject).
   reloopBaseUrl: env.RELOOP_BASE_URL ?? "",
   veoBaseUrl: env.VEO_BASE_URL ?? "",
-  // Mã OTP cố định khi chạy dev; production phải gửi SMS thật.
-  devOtpCode: env.DEV_OTP_CODE ?? "123456",
+
   demoBinLocation: env.DEMO_BIN_LOCATION !== "0",
   isProduction: env.NODE_ENV === "production",
   miniappUrl: env.MINIAPP_URL ?? "http://localhost:5173",
@@ -38,24 +40,15 @@ var config = {
     account: env.VEO_BANK_ACCOUNT ?? "",
     accountName: env.VEO_BANK_ACCOUNT_NAME ?? "CONG TY TNHH VEO",
     bankName: env.VEO_BANK_NAME ?? "Vietcombank",
-    webhookSecret: env.BANK_WEBHOOK_SECRET ?? "dev-bank-webhook-secret-change-me"
+    webhookSecret: env.BANK_WEBHOOK_SECRET
   }
 };
 
 // apps/api/src/lib/crypto.ts
-var warned = false;
 function key() {
-  if (config.dataKey) {
-    const k = Buffer.from(config.dataKey, "base64");
-    if (k.length !== 32) throw new Error("DATA_KEY ph\u1EA3i l\xE0 32 byte m\xE3 h\xF3a base64");
-    return k;
-  }
-  if (config.isProduction) throw new Error("Thi\u1EBFu DATA_KEY khi ch\u1EA1y production");
-  if (!warned) {
-    warned = true;
-    console.warn("[crypto] Ch\u01B0a \u0111\u1EB7t DATA_KEY, \u0111ang d\xF9ng kh\xF3a dev. Kh\xF4ng d\xF9ng cho d\u1EEF li\u1EC7u th\u1EADt.");
-  }
-  return createHash("sha256").update("reloop-dev-data-key").digest();
+  const k = Buffer.from(config.dataKey, "base64");
+  if (k.length !== 32) throw new Error("DATA_KEY phải là 32 byte mã hóa base64");
+  return k;
 }
 function encrypt(plain) {
   const iv = randomBytes(12);
@@ -265,59 +258,145 @@ function planDispatch(cands, battery, random = Math.random) {
 }
 async function dispatchTrip(ctx, tripId) {
   const { db } = ctx;
-  const trip = await one(db, "SELECT * FROM veo.trips WHERE id = $1", [tripId]);
-  if (!trip || trip.status !== "searching") return;
+  const trip = await one(db, `SELECT *, created_at <= clock_timestamp() - make_interval(secs => $2) AS expired
+    FROM veo.trips WHERE id = $1 AND battery_sync IS NULL`, [tripId, DISPATCH.searchTimeoutSec]);
+  if (!trip || trip.status !== 'searching') return;
+  if (trip.expired) { await endSearch(ctx, tripId, true); return; }
   const rows = await many(db, `
     SELECT d.user_id, d.lat, d.lng FROM veo.drivers d
     WHERE d.online AND d.status = 'active' AND d.lat IS NOT NULL AND d.vehicle_type = $2
       AND NOT EXISTS (SELECT 1 FROM veo.trips t WHERE t.driver_id = d.user_id AND t.status IN ('assigned','arrived','in_progress'))
       AND NOT EXISTS (SELECT 1 FROM veo.trip_offers o WHERE o.trip_id = $1 AND o.driver_id = d.user_id)`, [tripId, trip.vehicle_type]);
-  const cands = rows.map((r) => ({ id: r.user_id, km: distanceKm({ lat: r.lat, lng: r.lng }, trip.pickup) })).filter((c) => c.km <= DISPATCH.searchKm).sort((a, b) => a.km - b.km).slice(0, 100);
+  const cands = rows
+    .map((r) => ({ id: r.user_id, km: distanceKm({ lat: r.lat, lng: r.lng }, trip.pickup) }))
+    .filter((c) => c.km <= DISPATCH.searchKm)
+    .sort((a, b) => a.km - b.km)
+    .slice(0, 100);
+
+  // Chuyến kèm pin: hỏi ReLoop ai đang tham gia và bật nhận pin (FR-22)
   let battery = null;
   if (trip.reloop_submission_id && cands.length) {
-    const r = await ctx.reloop("POST", "/integration/v1/trips/eligible-drivers", { externalTripId: trip.code, candidates: cands.map((c) => c.id) }).catch(() => null);
-    battery = { eligible: new Set(r && r.status < 400 ? r.body.eligible : []) };
+    const r = await ctx.reloop('POST', '/integration/v1/trips/eligible-drivers', { externalTripId: trip.code, candidates: cands.map((c) => c.id) }).catch(() => null);
+    if (r?.status !== 200 || !Array.isArray(r.body?.eligible)) {
+      // Lỗi liên lạc không đồng nghĩa với việc mọi tài xế đều không đủ điều kiện.
+      if (r?.status === 404 && (await readTripBattery(ctx, trip))?.released) {
+        await db.query(`UPDATE veo.trips SET reloop_submission_id = NULL WHERE id = $1 AND status = 'searching'
+          AND reloop_submission_id = $2 AND battery_sync IS NULL`, [tripId, trip.reloop_submission_id]);
+      }
+      return;
+    }
+    battery = { eligible: new Set (r.body.eligible) };
   }
+
   const plan = planDispatch(cands, battery);
-  if (!plan) {
-    const result = await db.query(`UPDATE veo.trips SET status = 'no_driver', updated_at = now()
-      WHERE id = $1 AND status = 'searching' AND NOT EXISTS (
-        SELECT 1 FROM veo.trip_offers WHERE trip_id = $1 AND status = 'pending')`, [tripId]);
-    if (!result.rowCount) return;
-    if (trip.reloop_submission_id) await holdBattery(ctx, trip, "Ch\u01B0a t\xECm \u0111\u01B0\u1EE3c t\xE0i x\u1EBF cho chuy\u1EBFn n\xE0y");
-    await ctx.notifyUser(db, trip.customer_id, "Ch\u01B0a t\xECm \u0111\u01B0\u1EE3c t\xE0i x\u1EBF", "Hi\u1EC7n ch\u01B0a c\xF3 t\xE0i x\u1EBF g\u1EA7n b\u1EA1n. H\xE3y th\u1EED \u0111\u1EB7t l\u1EA1i sau \xEDt ph\xFAt.", { tripId });
-    return;
+  if (!plan) { await endSearch(ctx, tripId, false); return; }
+  if (trip.reloop_submission_id && !plan.withBattery) {
+    const queued = await db.query(`UPDATE veo.trips SET battery_sync = $2, updated_at = now()
+      WHERE id = $1 AND status = 'searching' AND battery_sync IS NULL AND reloop_submission_id = $3
+        AND NOT EXISTS (SELECT 1 FROM veo.trip_offers WHERE trip_id = $1 AND status = 'pending')`,
+      [tripId, JSON.stringify({ action: 'hold', reason: plan.holdReason }), trip.reloop_submission_id]);
+    if (!queued.rowCount || !await syncBattery(ctx, tripId)) return;
   }
-  if (trip.reloop_submission_id && !plan.withBattery) await holdBattery(ctx, trip, plan.holdReason);
-  await db.query("UPDATE veo.trips SET dispatch_priority = $2 WHERE id = $1", [tripId, plan.priority]);
-  await db.query(`INSERT INTO veo.trip_offers (trip_id, driver_id, status) VALUES ($1,$2,'pending') ON CONFLICT DO NOTHING`, [tripId, plan.driver.id]);
-  await ctx.notifyUser(db, plan.driver.id, "C\xF3 \u0111\u01A1n m\u1EDBi", plan.withBattery && trip.reloop_submission_id ? "\u0110\u01A1n c\xF3 g\u1EEDi pin ReLoop" : "M\u1EDF app \u0111\u1EC3 nh\u1EADn chuy\u1EBFn", { tripId });
+
+  const offered = await withTx(db, async tx => {
+    const t = await one(tx, `SELECT id FROM veo.trips WHERE id = $1 AND status = 'searching' AND battery_sync IS NULL
+      AND reloop_submission_id IS NOT DISTINCT FROM $2 FOR UPDATE`, [tripId, plan.withBattery ? trip.reloop_submission_id : null]);
+    if (!t) return false;
+    const inserted = await tx.query(`INSERT INTO veo.trip_offers (trip_id, driver_id, status)
+      SELECT id, $2, 'pending' FROM veo.trips WHERE id = $1 AND created_at > clock_timestamp() - make_interval(secs => $3)
+        AND NOT EXISTS (SELECT 1 FROM veo.trip_offers WHERE trip_id = $1 AND status = 'pending')
+      ON CONFLICT DO NOTHING`, [tripId, plan.driver.id, DISPATCH.searchTimeoutSec]);
+    if (!inserted.rowCount) return false;
+    await tx.query('UPDATE veo.trips SET dispatch_priority = $2 WHERE id = $1', [tripId, plan.priority]);
+    await ctx.notifyUser(tx, plan.driver.id, 'Có đơn mới', plan.withBattery ? 'Đơn có gửi pin ReLoop' : 'Mở app để nhận chuyến', { tripId });
+    return true;
+  });
+  if (!offered) await endSearch(ctx, tripId, true);
 }
-async function holdBattery(ctx, trip, reason) {
-  if (!trip.reloop_submission_id) return;
-  const r = await ctx.reloop("POST", "/integration/v1/trips/no-eligible-driver", { externalTripId: trip.code, reason }).catch(() => null);
-  const sub = r && r.status < 400 ? r.body.submission : null;
-  const note = { submissionId: sub?.id ?? trip.reloop_submission_id, code: sub?.code ?? null, totalCount: sub?.totalCount ?? null, reason, at: (/* @__PURE__ */ new Date()).toISOString() };
-  await ctx.db.query("UPDATE veo.trips SET reloop_submission_id = NULL, battery_note = $2, updated_at = now() WHERE id = $1", [trip.id, JSON.stringify(note)]);
+
+/** Chỉ tin kết quả cho đúng lượt gửi. Mất phản hồi hoặc thiếu dữ liệu thì phải thử lại. */
+async function readTripBattery(ctx, t) {
+  const r = await ctx.reloop('GET', `/integration/v1/trips/${encodeURIComponent(t.code)}/battery`).catch(() => null);
+  if (r?.status !== 200) return null;
+  const b = r.body;
+  if (b?.hasBattery === true && b.submission?.id === t.reloop_submission_id && typeof b.submission.status === 'string')
+    return { released: false, submission: b.submission };
+  if (b?.hasBattery === false && (b.releasedId === t.reloop_submission_id || b.held?.submissionId === t.reloop_submission_id))
+    return { released: true, submission: null };
+  return null;
 }
+
+/** Ghi yêu cầu cùng giao dịch đổi trạng thái. Thử lại sau khi mất mạng hoặc khởi động lại. */
+async function syncBattery(ctx, id) {
+  const t = await one(ctx.db, `SELECT * FROM veo.trips WHERE id = $1 AND battery_sync IS NOT NULL`, [id]);
+  if (!t) return false;
+  const { action, reason } = t.battery_sync;
+  if (action === 'cancel') {
+    const r = await ctx.reloop('POST', '/integration/v1/trips/cancelled', { externalTripId: t.code }).catch(() => null);
+    if (r?.status !== 200 || r.body?.ok !== true) return false;
+    await ctx.db.query(`UPDATE veo.trips SET battery_sync = NULL WHERE id = $1 AND battery_sync = $2`, [id, t.battery_sync]);
+    return true;
+  }
+  if (action !== 'hold') return false;
+  const r = await ctx.reloop('POST', '/integration/v1/trips/no-eligible-driver', { externalTripId: t.code, reason }).catch(() => null);
+  const sub = r?.body?.submission;
+  if (r?.status !== 200 || r.body?.saved !== true || sub?.id !== t.reloop_submission_id) {
+    // Khách có thể hủy lượt gửi trong lúc chuyển sang chờ ghép.
+    if (r?.status !== 200 || r.body?.releasedId !== t.reloop_submission_id) return false;
+    const cancelled = await ctx.db.query(`UPDATE veo.trips SET reloop_submission_id = NULL, battery_sync = NULL, updated_at = now()
+      WHERE id = $1 AND reloop_submission_id = $2 AND battery_sync = $3`, [id, t.reloop_submission_id, t.battery_sync]);
+    return !!cancelled.rowCount;
+  }
+  const note = { submissionId: sub.id, code: sub.code, totalCount: sub.totalCount, reason, at: new Date().toISOString() };
+  const result = await ctx.db.query(`UPDATE veo.trips SET reloop_submission_id = NULL, battery_note = $2,
+    battery_sync = NULL, updated_at = now() WHERE id = $1 AND reloop_submission_id = $3 AND battery_sync = $4`,
+    [id, JSON.stringify(note), sub.id, t.battery_sync]);
+  return !!result.rowCount;
+}
+
+async function endSearch(ctx, id, timeout) {
+  const reason = 'Chưa tìm được tài xế cho chuyến này';
+  const trip = await withTx(ctx.db, async tx => {
+    const t = await one(tx, `UPDATE veo.trips SET status = 'no_driver', updated_at = now(),
+        battery_sync = CASE WHEN reloop_submission_id IS NOT NULL THEN $2::jsonb END
+      WHERE id = $1 AND status = 'searching' AND (battery_sync IS NULL OR battery_sync->>'action' = 'hold')
+        AND CASE WHEN $3::boolean THEN created_at <= clock_timestamp() - make_interval(secs => $4)
+            ELSE battery_sync IS NULL AND NOT EXISTS (SELECT 1 FROM veo.trip_offers WHERE trip_id = $1 AND status = 'pending') END
+      RETURNING customer_id, reloop_submission_id`, [id, JSON.stringify({ action: 'hold', reason }), timeout, DISPATCH.searchTimeoutSec]);
+    if (!t) return null;
+    await tx.query(`UPDATE veo.trip_offers SET status = 'expired' WHERE trip_id = $1 AND status = 'pending'`, [id]);
+    await ctx.notifyUser(tx, t.customer_id, 'Chưa tìm được tài xế', 'Các tài xế gần bạn chưa nhận chuyến. Hãy thử đặt lại sau ít phút.', { tripId: id });
+    return t;
+  });
+  if (trip?.reloop_submission_id) await syncBattery(ctx, id);
+}
+
+/** Hết hạn toàn chuyến trước khi phát lời mời kế tiếp. */
 async function expireStaleOffers(ctx) {
+  const stale = await many(ctx.db, `SELECT id FROM veo.trips WHERE status = 'searching'
+    AND created_at <= clock_timestamp() - make_interval(secs => $1)`, [DISPATCH.searchTimeoutSec]);
+  for (const t of stale) await endSearch(ctx, t.id, true);
   const expired = await many(ctx.db, `UPDATE veo.trip_offers o SET status = 'expired' FROM veo.trips t
     WHERE o.trip_id = t.id AND o.status = 'pending' AND o.created_at <= now() - make_interval(secs => $1)
     RETURNING o.trip_id, o.driver_id, t.status AS trip_status, t.code`, [DISPATCH.offerTtlSec]);
   for (const e of expired) {
-    await ctx.notifyUser(ctx.db, e.driver_id, "\u0110\u01A1n \u0111\xE3 chuy\u1EC3n cho t\xE0i x\u1EBF kh\xE1c", `Anh/ch\u1ECB ch\u01B0a ph\u1EA3n h\u1ED3i \u0111\u01A1n ${e.code} k\u1ECBp th\u1EDDi gian.`, { tripId: e.trip_id });
-    if (e.trip_status === "searching") await dispatchTrip(ctx, e.trip_id);
-  }
-  const stale = await many(ctx.db, `SELECT id, code, customer_id, reloop_submission_id FROM veo.trips t WHERE status = 'searching'
-    AND created_at < now() - make_interval(secs => $1)
-    AND NOT EXISTS (SELECT 1 FROM veo.trip_offers o WHERE o.trip_id = t.id AND o.status = 'pending')`, [DISPATCH.searchTimeoutSec]);
-  for (const t of stale) {
-    const r = await ctx.db.query(`UPDATE veo.trips SET status = 'no_driver', updated_at = now() WHERE id = $1 AND status = 'searching'`, [t.id]);
-    if (!r.rowCount) continue;
-    if (t.reloop_submission_id) await holdBattery(ctx, t, "Ch\u01B0a t\xECm \u0111\u01B0\u1EE3c t\xE0i x\u1EBF cho chuy\u1EBFn n\xE0y");
-    await ctx.notifyUser(ctx.db, t.customer_id, "Ch\u01B0a t\xECm \u0111\u01B0\u1EE3c t\xE0i x\u1EBF", "C\xE1c t\xE0i x\u1EBF g\u1EA7n b\u1EA1n ch\u01B0a nh\u1EADn chuy\u1EBFn. H\xE3y th\u1EED \u0111\u1EB7t l\u1EA1i sau \xEDt ph\xFAt.", { tripId: t.id });
+    await ctx.notifyUser(ctx.db, e.driver_id, 'Đơn đã chuyển cho tài xế khác', `Anh/chị chưa phản hồi đơn ${e.code} kịp thời gian.`, { tripId: e.trip_id });
+    if (e.trip_status === 'searching') await dispatchTrip(ctx, e.trip_id);
   }
   return { expired: expired.length, timedOut: stale.length };
+}
+
+async function retryBatterySync(ctx) {
+  // Đặt chuyến bị gián đoạn trước khi nhận xác nhận: hoàn mã và trả lượt gửi về bản nháp.
+  await ctx.db.query(`UPDATE veo.trips SET status = 'cancelled', battery_sync = '{"action":"cancel"}', updated_at = now()
+    WHERE status = 'searching' AND battery_sync->>'action' = 'book' AND updated_at < now() - interval '30 seconds'`);
+  const pending = await many(ctx.db, `UPDATE veo.trips SET updated_at = now() WHERE id IN (
+    SELECT id FROM veo.trips WHERE battery_sync->>'action' IN ('hold','cancel')
+      AND updated_at < now() - interval '4 seconds' ORDER BY updated_at LIMIT 20 FOR UPDATE SKIP LOCKED) RETURNING id`);
+  for (const t of pending) await syncBattery(ctx, t.id);
+  const waiting = await many(ctx.db, `SELECT id FROM veo.trips t WHERE status = 'searching' AND battery_sync IS NULL
+    AND NOT EXISTS (SELECT 1 FROM veo.trip_offers o WHERE o.trip_id = t.id AND o.status = 'pending')`);
+  for (const t of waiting) await dispatchTrip(ctx, t.id);
 }
 
 // apps/api/src/veo/wallet.ts
@@ -588,7 +667,7 @@ function buildVietQr(amount, memo) {
 var DRIVER_SHARE = 0.8;
 var hasWebhookKey = () => {
   const secret = config.bank.webhookSecret.trim();
-  return !!secret && secret !== "dev-bank-webhook-secret-change-me" && secret !== "doi-thanh-chuoi-ngau-nhien-dai";
+  return !!secret && !secret.startsWith("dev-") && secret !== "doi-thanh-chuoi-ngau-nhien-dai";
 };
 async function settleCash(q, t) {
   const fee = t.fare - Math.round(t.fare * DRIVER_SHARE);
@@ -687,11 +766,13 @@ async function veoPaymentRoutes(app, ctx) {
       return { matched: ok, duplicate: false };
     });
   });
-  app.get("/promos", async (req) => {
-    const me = await requireVeo(req, "customer");
-    const promos = await many(db, `SELECT code, title, discount_vnd AS "discountVnd", discount_pct AS "discountPct", max_vnd AS "maxVnd", valid_to AS "validTo", source
-      FROM veo.promo_codes WHERE user_id = $1 AND used_at IS NULL AND used_trip_id IS NULL AND valid_to >= current_date ORDER BY valid_to`, [me.sub]);
-    return { promos: promos.map((row) => ({ ...row, title: displayLabel(row.title) })) };
+  app.get('/promos', async (req) => {
+    const me = await requireVeo(req, 'customer');
+    const promos = await many(db, `SELECT code, title, discount_vnd AS "discountVnd", discount_pct AS "discountPct", max_vnd AS "maxVnd", valid_to AS "validTo", source, vehicle_scope AS "vehicleScope"
+      FROM veo.promo_codes WHERE user_id = $1 AND used_at IS NULL AND used_trip_id IS NULL AND valid_to >= (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+        AND (discount_vnd > 0 OR (discount_vnd IS NULL AND discount_pct BETWEEN 1 AND 100 AND coalesce(max_vnd,1) > 0))
+      ORDER BY valid_to, created_at, code`, [me.sub]);
+    return { promos: promos.map(row => ({ ...row, title: displayLabel(row.title) })) };
   });
   walletRoutes(app, db);
   app.post("/driver/wallet/withdraw", async (req) => {
@@ -946,7 +1027,7 @@ async function createOrder(q, binId, opts) {
   const o = await one(
     q,
     `INSERT INTO reloop.collection_order (code, bin_id, collector_id, trigger, fill_grams_at, fill_pct_at, note, created_by)
-    VALUES ('TG-' || lpad(nextval('reloop.collection_seq')::text, 4, '0'), $1, $2, $3, $4, $5, $6, $7) RETURNING order_id, code`,
+    VALUES ('TG-' || reloop.code_suffix(nextval('reloop.collection_seq')), $1, $2, $3, $4, $5, $6, $7) RETURNING order_id, code`,
     [binId, c.collector_id, opts.trigger, b.fill_grams, Math.min(100, Math.round(b.fill_grams / b.capacity_grams * 100)), opts.note ?? null, opts.adminId ?? null]
   );
   await audit(q, opts.adminId ? `admin:${opts.adminId}` : "system", "collection.ordered", "bin", binId, { code: o.code, trigger: opts.trigger, collectorId: c.collector_id }, opts.adminId);
@@ -959,15 +1040,18 @@ async function autoOrderIfNearFull(q, binId, fillAfter, capacity) {
 }
 
 // apps/api/src/seed.ts
+// Tài khoản minh họa khi cài mới. Web xác thực quản trị viên tại cổng quản trị.
+var samplePhone = n => "00000" + String(n).padStart(5, "0");
+var samplePasswordHash = () => hashPassword(randomBytes(32).toString("base64url"));
 var SEED = {
-  customer: { id: "11111111-1111-4111-8111-111111111111", phone: "0912345678", name: "Minh Anh" },
-  customer2: { id: "11111111-1111-4111-8111-222222222222", phone: "0912000002", name: "Qu\u1ED1c B\u1EA3o" },
-  driverHung: { id: "22222222-2222-4222-8222-000000000001", phone: "0901000001", name: "Tr\u1EA7n V\u0103n H\xF9ng" },
-  driverMai: { id: "22222222-2222-4222-8222-000000000002", phone: "0901000002", name: "L\xEA Th\u1ECB Mai" },
-  driverPhuc: { id: "22222222-2222-4222-8222-000000000003", phone: "0901000003", name: "Nguy\u1EC5n V\u0103n Ph\xFAc" },
-  admin: { email: "admin@reloop.local", password: "reloop-admin" },
-  veoAdmin: { email: "admin@veo.local", password: "veo-admin" },
-  collector: { email: "thugom@reloop.local", password: "thugom-demo" },
+  customer: { id: "11111111-1111-4111-8111-111111111111", phone: samplePhone(1), name: "Minh Anh" },
+  customer2: { id: "11111111-1111-4111-8111-222222222222", phone: samplePhone(2), name: "Qu\u1ED1c B\u1EA3o" },
+  driverHung: { id: "22222222-2222-4222-8222-000000000001", phone: samplePhone(3), name: "Tr\u1EA7n V\u0103n H\xF9ng" },
+  driverMai: { id: "22222222-2222-4222-8222-000000000002", phone: samplePhone(4), name: "L\xEA Th\u1ECB Mai" },
+  driverPhuc: { id: "22222222-2222-4222-8222-000000000003", phone: samplePhone(5), name: "Nguy\u1EC5n V\u0103n Ph\xFAc" },
+  admin: { email: "admin@reloop.local" },
+  veoAdmin: { email: "admin@veo.local" },
+  collector: { email: "thugom@reloop.local" },
   place: {
     pickup: { name: "12 L\xEA L\u1EE3i, Qu\u1EADn 1", lat: 10.7745, lng: 106.7019 },
     dropoff: { name: "Landmark 81, B\xECnh Th\u1EA1nh", lat: 10.795, lng: 106.7218 },
@@ -996,16 +1080,11 @@ async function seed(db) {
       [SEED.driverMai.id, SEED.driverMai.phone, SEED.driverMai.name, "driver"],
       [SEED.driverPhuc.id, SEED.driverPhuc.phone, SEED.driverPhuc.name, "driver"]
     ];
-    const demoPw = await hashPassword("123456");
-    const mails = {
-      [SEED.customer.id]: "minhanh.veo@gmail.com",
-      [SEED.customer2.id]: "quocbao.veo@gmail.com",
-      [SEED.driverHung.id]: "hung.veo@gmail.com",
-      [SEED.driverMai.id]: "mai.veo@gmail.com",
-      [SEED.driverPhuc.id]: "phuc.veo@gmail.com"
-    };
-    for (const u of users) await tx.query("INSERT INTO veo.users (id, phone, name, role, email, password_hash) VALUES ($1,$2,$3,$4,$5,$6)", [...u, mails[u[0]], demoPw]);
-    await tx.query(`INSERT INTO veo.staff (email, name, password_hash) VALUES ($1, 'V\u1EADn h\xE0nh TTAP', $2)`, [SEED.veoAdmin.email, await hashPassword(SEED.veoAdmin.password)]);
+    for (const [i, u] of users.entries()) {
+      await tx.query("INSERT INTO veo.users (id, phone, name, role, email, password_hash) VALUES ($1,$2,$3,$4,$5,$6)",
+        [...u, `sample-${i + 1}@ttap.example`, await samplePasswordHash()]);
+    }
+    await tx.query(`INSERT INTO veo.staff (email, name, password_hash) VALUES ($1, 'V\u1EADn h\xE0nh TTAP', $2)`, [SEED.veoAdmin.email, await samplePasswordHash()]);
     const td = SEED.testDrivers;
     await tx.query(
       `INSERT INTO veo.drivers (user_id, vehicle_type, vehicle_name, plate, rating, online, lat, lng) VALUES
@@ -1064,17 +1143,17 @@ async function seed(db) {
     ];
     for (const [id, name2, lat, lng, from, to, cap, fill, slots] of bins) {
       await tx.query(`INSERT INTO reloop.bin (bin_id, qr_code, name, lat, lng, open_from, open_to, capacity_grams, fill_grams, hidden, device_secret)
-        VALUES ($1,$1,$2,$3,$4,$5::time,$6::time,$7::int,$8::int,$8::int >= $7::int,$9)`, [id, name2, lat, lng, from, to, cap, fill, `dev-bin-secret-${id}`]);
+        VALUES ($1,$1,$2,$3,$4,$5::time,$6::time,$7::int,$8::int,$8::int >= $7::int,$9)`, [id, name2, lat, lng, from, to, cap, fill, randomBytes(32).toString("base64url")]);
       for (const [slot, g] of slots) await tx.query("INSERT INTO reloop.bin_compartment VALUES ($1,$2,$3)", [id, slot, g]);
     }
     await tx.query(
       `INSERT INTO reloop.issue_point (point_id, name, address, lat, lng, open_hours, phone) VALUES
-      ('IP-DH', '\u0110i\u1EC3m c\u1EA5p t\xFAi Di\xEAn H\u1ED3ng', 'H\u1EBBm 107 \u0110\xE0o Duy T\u1EEB, P. Di\xEAn H\u1ED3ng (c\u1EA1nh th\xF9ng BIN-DH01)', $1, $2, '08:00\u201320:00', '1900 0000'),
-      ('IP-Q1', '\u0110i\u1EC3m c\u1EA5p t\xFAi Qu\u1EADn 1', '12 L\xEA L\u1EE3i, P. B\u1EBFn Ngh\xE9, Qu\u1EADn 1', 10.7746, 106.7020, '08:00\u201317:00', '1900 0000'),
-      ('IP-BT', 'Kho ReLoop B\xECnh Th\u1EA1nh', '720A \u0110i\u1EC7n Bi\xEAn Ph\u1EE7, B\xECnh Th\u1EA1nh (g\u1EA7n Landmark 81)', 10.7950, 106.7218, '08:00\u201317:00', '1900 0000')`,
+      ('IP-DH', '\u0110i\u1EC3m c\u1EA5p t\xFAi Di\xEAn H\u1ED3ng', 'H\u1EBBm 107 \u0110\xE0o Duy T\u1EEB, P. Di\xEAn H\u1ED3ng (c\u1EA1nh th\xF9ng BIN-DH01)', $1, $2, '08:00\u201320:00', '000 000 0000'),
+      ('IP-Q1', '\u0110i\u1EC3m c\u1EA5p t\xFAi Qu\u1EADn 1', '12 L\xEA L\u1EE3i, P. B\u1EBFn Ngh\xE9, Qu\u1EADn 1', 10.7746, 106.7020, '08:00\u201317:00', '000 000 0000'),
+      ('IP-BT', 'Kho ReLoop B\xECnh Th\u1EA1nh', '720A \u0110i\u1EC7n Bi\xEAn Ph\u1EE7, B\xECnh Th\u1EA1nh (g\u1EA7n Landmark 81)', 10.7950, 106.7218, '08:00\u201317:00', '000 000 0000')`,
       [SEED.place.dh01.lat + 4e-5, SEED.place.dh01.lng + 4e-5]
     );
-    await tx.query(`INSERT INTO reloop.bin (bin_id, qr_code, name, lat, lng, capacity_grams, hidden, device_secret) VALUES ('BIN-MON','BIN-MON','Th\xF9ng gi\xE1m s\xE1t (kh\xF4ng d\xF9ng)',0,0,1000,true,'dev-bin-secret-BIN-MON')`);
+    await tx.query(`INSERT INTO reloop.bin (bin_id, qr_code, name, lat, lng, capacity_grams, hidden, device_secret) VALUES ('BIN-MON','BIN-MON','Th\xF9ng gi\xE1m s\xE1t (kh\xF4ng d\xF9ng)',0,0,1000,true,$1)`, [randomBytes(32).toString("base64url")]);
     await tx.query(`INSERT INTO reloop.customer (external_customer_id, terms_accepted_at, terms_version) VALUES ('monitor-customer', now(), 'v1-2026-12')`);
     await tx.query(`INSERT INTO reloop.driver (external_driver_id) VALUES ('monitor-driver')`);
     await tx.query(`INSERT INTO reloop.voucher (voucher_id, name, sponsor, kind, points_cost, value_vnd, quantity_total, quantity_left, valid_to, conditions) VALUES
@@ -1087,13 +1166,13 @@ async function seed(db) {
       ('DH','Di\xEAn H\u1ED3ng (Qu\u1EADn 10)',$1,$2,3,true)`, [SEED.place.dh01.lat, SEED.place.dh01.lng]);
     await tx.query(
       `INSERT INTO reloop.admin (admin_name, email, role, password_hash) VALUES ('Qu\u1EA3n tr\u1ECB A',$1,'admin',$2)`,
-      [SEED.admin.email, await hashPassword(SEED.admin.password)]
+      [SEED.admin.email, await samplePasswordHash()]
     );
     await tx.query(`INSERT INTO reloop.collector (collector_id, name, phone, email, areas) VALUES
-      ('DV-01', 'C\xF4ng ty M\xF4i tr\u01B0\u1EDDng Xanh', '0283 000 111', 'thugom@moitruongxanh.example', '{}')`);
+      ('DV-01', 'C\xF4ng ty M\xF4i tr\u01B0\u1EDDng Xanh', '000 000 0000', 'collector@ttap.example', '{}')`);
     await tx.query(
       `INSERT INTO reloop.admin (admin_name, email, role, password_hash, collector_id) VALUES ('M\xF4i tr\u01B0\u1EDDng Xanh',$1,'collector',$2,'DV-01')`,
-      [SEED.collector.email, await hashPassword(SEED.collector.password)]
+      [SEED.collector.email, await samplePasswordHash()]
     );
     await createOrder(tx, "BIN-BT07", { trigger: "auto" });
     const hung = (await tx.query(`INSERT INTO reloop.driver (external_driver_id) VALUES ($1) RETURNING driver_id`, [SEED.driverHung.id])).rows[0].driver_id;
@@ -1110,8 +1189,7 @@ async function seed(db) {
     await tx.query(`INSERT INTO reloop.driver_program (driver_id, vehicle_type, areas, status, quiz_score, quiz_total, quiz_answers, quiz_submitted_at, quiz_passed_at, cert_expires_at, accepting_pins, reviewed_at)
       VALUES ($1,'bike',ARRAY['Q1','DH'],'active',9,10,ARRAY[1,1,0,1,0,2,1,0,0,2],now(),now(),now() + interval '365 days',false,now())`, [mai]);
     await tx.query(`INSERT INTO reloop.qr_tag (driver_id, qr_code, status, activated_at) VALUES ($1,'TAG-0090','empty',now())`, [mai]);
-    await tx.query(`UPDATE veo.drivers SET bank_name = 'Vietcombank', bank_account = '0071000004821' WHERE user_id = $1`, [SEED.driverHung.id]);
-    await tx.query(`UPDATE veo.drivers SET bank_name = 'Techcombank', bank_account = '1903000007702' WHERE user_id = $1`, [SEED.driverMai.id]);
+
     await openingBalance(tx);
   });
 }
@@ -1123,9 +1201,7 @@ async function addSamples(db) {
       const exists = await tx.query("SELECT 1 FROM veo.users WHERE id=$1 AND phone=$2", [a.id, a.phone]);
       if (!exists.rowCount) throw new Error("Thi\u1EBFu t\xE0i kho\u1EA3n m\u1EABu " + a.name + ". Gi\u1EEF nguy\xEAn d\u1EEF li\u1EC7u hi\u1EC7n t\u1EA1i.");
     }
-    await tx.query(`UPDATE reloop.collector SET name='C\xF4ng ty M\xF4i tr\u01B0\u1EDDng Xanh',
-      email=CASE WHEN email='thugom.demo@gmail.com' THEN 'thugom@moitruongxanh.example' ELSE email END
-      WHERE collector_id='DV-01' AND name='C\xF4ng ty M\xF4i tr\u01B0\u1EDDng Xanh (demo)'`);
+
     let tags = 0, trips = 0;
     for (const [driver, codes] of [
       [SEED.driverHung, ["TAG-0045", "TAG-0046", "TAG-0047"]],
@@ -1225,7 +1301,8 @@ var driverAreas = z3.array(name).min(1, "H\xE3y ch\u1ECDn \xEDt nh\u1EA5t m\u1ED
 // apps/api/src/veo/auth.routes.ts
 var DOC_KINDS = ["id_front", "id_back", "license", "vehicle_reg", "portrait"];
 var DOC_LABEL = { id_front: "CCCD m\u1EB7t tr\u01B0\u1EDBc", id_back: "CCCD m\u1EB7t sau", license: "Gi\u1EA5y ph\xE9p l\xE1i xe", vehicle_reg: "C\xE0-v\u1EB9t xe", portrait: "\u1EA2nh ch\xE2n dung" };
-var phoneSchema = z4.string().transform((s) => s.replace(/\s|\+84/g, (m) => m === "+84" ? "0" : "")).pipe(z4.string().regex(/^0\d{9}$/, "S\u1ED1 \u0111i\u1EC7n tho\u1EA1i kh\xF4ng h\u1EE3p l\u1EC7"));
+var normalizePhone = (value) => value.replace(/\s/g, "").replace(/^\+84/, "0");
+var phoneSchema = z4.string().transform(normalizePhone).pipe(z4.string().regex(/^0\d{9}$/, "S\u1ED1 \u0111i\u1EC7n tho\u1EA1i kh\xF4ng h\u1EE3p l\u1EC7"));
 var hash = (s) => createHash2("sha256").update(s).digest("hex");
 var emailSchema = z4.string().trim().toLowerCase().pipe(z4.email("Email kh\xF4ng h\u1EE3p l\u1EC7"));
 var passwordSchema = z4.string().min(6, "M\u1EADt kh\u1EA9u c\u1EA7n \xEDt nh\u1EA5t 6 k\xFD t\u1EF1").max(72);
@@ -1307,7 +1384,7 @@ async function veoAuthRoutes(app, { db }) {
   app.post("/auth/login", async (req) => {
     const body = z4.object({ email: z4.string().trim().min(3), password: z4.string().min(1), role: z4.enum(["customer", "driver"]).optional() }).parse(req.body);
     const id = body.email.toLowerCase();
-    const u = await one(db, `SELECT id, role, password_hash FROM veo.users WHERE lower(email) = $1 OR phone = $1`, [id.replace(/\s/g, "")]);
+    const u = await one(db, `SELECT id, role, password_hash FROM veo.users WHERE lower(email) = $1 OR phone = $1`, [id.includes("@") ? id : normalizePhone(id)]);
     if (!u || demoId(u.id) || !u.password_hash || !await verifyPassword(body.password, u.password_hash)) throw unauthorized("Email, s\u1ED1 \u0111i\u1EC7n tho\u1EA1i ho\u1EB7c m\u1EADt kh\u1EA9u kh\xF4ng \u0111\xFAng");
     if (body.role && u.role !== body.role) {
       throw forbidden(u.role === "driver" ? "T\xE0i kho\u1EA3n n\xE0y l\xE0 t\xE0i x\u1EBF. H\xE3y d\xF9ng app TTAP Driver." : "T\xE0i kho\u1EA3n n\xE0y l\xE0 kh\xE1ch h\xE0ng. H\xE3y d\xF9ng app TTAP.");
@@ -1541,11 +1618,12 @@ async function veoAdminRoutes(app, ctx) {
       if (missing.length) throw unprocessable("docs_missing", `C\xF2n thi\u1EBFu \u1EA3nh: ${missing.join(", ")}. H\xE3y t\u1EEB ch\u1ED1i \u0111\u1EC3 t\xE0i x\u1EBF b\u1ED5 sung.`);
     }
     const status = b.decision === "approve" ? "active" : "rejected";
-    await db.query(
+    const reviewed = await db.query(
       `UPDATE veo.drivers SET status = $2, reviewed_at = now(), reviewed_by = $3, review_note = $4, docs_checked_at = now(),
-        rating = CASE WHEN $2 = 'active' THEN 5.0 ELSE rating END WHERE user_id = $1`,
+        rating = CASE WHEN $2 = 'active' THEN 5.0 ELSE rating END WHERE user_id = $1 AND status = 'pending'`,
       [userId, status, s.name, b.decision === "reject" ? b.note.trim() : null]
     );
+    if (!reviewed.rowCount) throw conflict("not_pending", "Hồ sơ không còn ở trạng thái chờ duyệt");
     await ctx.notifyUser(
       db,
       userId,
@@ -1706,18 +1784,18 @@ async function veoCustomerRoutes(app, ctx) {
     const a = await reloopArea({ lat, lng });
     return { show: a.supported, areaName: a.areaName, linked: !!grant2, ...a.unavailable ? { unavailable: true } : {} };
   });
-  app.post("/trips", async (req, reply) => {
-    const me = await requireVeo(req, "customer");
+  app.post('/trips', async (req, reply) => {
+    const me = await requireVeo(req, 'customer');
     const body = z6.object({
-      pickup: pointSchema,
-      dropoff: pointSchema,
-      vehicleType: z6.enum(["bike", "car4", "car7"]),
+      pickup: pointSchema, dropoff: pointSchema,
+      vehicleType: z6.enum(['bike', 'car4', 'car7']),
       reloopSubmissionId: z6.uuid().optional(),
       /** Khách tắt "gửi kèm" lượt pin đang Chờ ghép cho riêng chuyến này */
       skipHeldBattery: z6.boolean().optional(),
-      paymentMethod: z6.enum(["cash", "transfer"]).default("cash"),
+      paymentMethod: z6.enum(['cash', 'transfer']).default('cash'),
       promoCode: z6.string().max(20).optional()
     }).parse(req.body);
+    // Lượt pin "Chờ ghép" từ chuyến trước tự gắn vào chuyến này nếu điểm đón trong khu vực có ReLoop
     let submissionId = body.reloopSubmissionId ?? null;
     if (!submissionId && !body.skipHeldBattery) {
       const held = await heldSubmission(me.sub);
@@ -1725,34 +1803,42 @@ async function veoCustomerRoutes(app, ctx) {
     }
     const km = routeKm(body.pickup, body.dropoff);
     const trip = await withTx(db, async (tx) => {
-      await tx.query("SELECT id FROM veo.users WHERE id = $1 FOR UPDATE", [me.sub]);
+      // Tuần tự hóa hai lần bấm đặt xe, kể cả khi không có mã giảm.
+      await tx.query('SELECT id FROM veo.users WHERE id = $1 FOR UPDATE', [me.sub]);
       const active = await one(tx, `SELECT id FROM veo.trips WHERE customer_id = $1 AND status IN ('searching','assigned','arrived','in_progress')`, [me.sub]);
-      if (active) throw conflict("active_trip_exists", "B\u1EA1n \u0111ang c\xF3 m\u1ED9t chuy\u1EBFn ch\u01B0a k\u1EBFt th\xFAc", { tripId: active.id });
+      if (active) throw conflict('active_trip_exists', 'Bạn đang có một chuyến chưa kết thúc', { tripId: active.id });
       const fare = fareFor(body.vehicleType, km);
-      let discount = 0;
-      let promo = null;
+      let discount = 0; let promo = null;
       if (body.promoCode) {
-        const p = await one(tx, `SELECT * FROM veo.promo_codes WHERE code = $1 AND user_id = $2 AND used_at IS NULL AND used_trip_id IS NULL AND valid_to >= current_date FOR UPDATE`, [body.promoCode, me.sub]);
-        if (!p) throw unprocessable("invalid_promo", "M\xE3 gi\u1EA3m gi\xE1 kh\xF4ng h\u1EE3p l\u1EC7 ho\u1EB7c \u0111\xE3 d\xF9ng");
+        const p = await one(tx, `SELECT * FROM veo.promo_codes WHERE code = $1 AND user_id = $2 AND used_at IS NULL AND used_trip_id IS NULL AND valid_to >= (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date FOR UPDATE`, [body.promoCode, me.sub]);
+        if (!p) throw unprocessable('invalid_promo', 'Mã giảm giá không hợp lệ hoặc đã dùng');
+        const scope = body.vehicleType === 'bike' ? 'bike' : 'car';
+        if (p.vehicle_scope !== 'all' && p.vehicle_scope !== scope)
+          throw unprocessable('promo_vehicle_mismatch', 'Mã giảm giá không áp dụng cho loại xe này. Chọn mã khác hoặc bỏ mã.');
         discount = Math.min(fare, p.discount_vnd ?? Math.min(Math.round(fare * (p.discount_pct ?? 0) / 100), p.max_vnd ?? fare));
+        if (!(discount > 0)) throw unprocessable('invalid_promo', 'Mã không có giá trị giảm. Hãy chọn mã khác.');
         promo = p.code;
       }
-      const trip2 = await one(
-        tx,
-        `INSERT INTO veo.trips (customer_id, vehicle_type, pickup, dropoff, distance_km, fare, status, reloop_submission_id, payment_method, promo_code, discount_vnd)
+      const trip = await one(tx, `INSERT INTO veo.trips (customer_id, vehicle_type, pickup, dropoff, distance_km, fare, status, reloop_submission_id, payment_method, promo_code, discount_vnd)
         VALUES ($1,$2,$3,$4,$5,$6,'searching',$7,$8,$9,$10) RETURNING id, code`,
-        [me.sub, body.vehicleType, JSON.stringify(body.pickup), JSON.stringify(body.dropoff), km, fare, submissionId, body.paymentMethod, promo, discount]
-      );
-      if (body.paymentMethod === "transfer" && fare === discount)
-        await tx.query("UPDATE veo.trips SET paid_at=now(),payment_ref='COVERED' WHERE id=$1", [trip2.id]);
-      if (promo) await tx.query("UPDATE veo.promo_codes SET used_trip_id = $2 WHERE code = $1", [promo, trip2.id]);
-      return trip2;
+        [me.sub, body.vehicleType, JSON.stringify(body.pickup), JSON.stringify(body.dropoff), km, fare, submissionId, body.paymentMethod, promo, discount]);
+      if (body.paymentMethod==='transfer' && fare===discount)
+        await tx.query("UPDATE veo.trips SET paid_at=now(),payment_ref='COVERED' WHERE id=$1",[trip.id]);
+      if (submissionId) await tx.query(`UPDATE veo.trips SET battery_sync = '{"action":"book"}' WHERE id = $1`, [trip.id]);
+      if (promo) await tx.query('UPDATE veo.promo_codes SET used_trip_id = $2 WHERE code = $1', [promo, trip.id]);
+      return trip;
     });
     if (submissionId) {
-      const r = await ctx.reloop("POST", "/integration/v1/trips/battery-booked", { externalTripId: trip.code, externalCustomerId: me.sub, submissionId });
-      if (r.status >= 400) {
-        await db.query("UPDATE veo.trips SET reloop_submission_id = NULL WHERE id = $1", [trip.id]);
-        app.log.warn({ status: r.status, body: r.body }, "ReLoop t\u1EEB ch\u1ED1i g\u1EAFn l\u01B0\u1EE3t g\u1EEDi, chuy\u1EBFn ti\u1EBFp t\u1EE5c kh\xF4ng k\xE8m pin");
+      const r = await ctx.reloop('POST', '/integration/v1/trips/battery-booked',
+        { externalTripId: trip.code, externalCustomerId: me.sub, submissionId }).catch(() => null);
+      const ok = r?.status === 200 && r.body?.accepted === true && r.body.submission?.id === submissionId;
+      const confirmed = ok && await db.query(`UPDATE veo.trips SET battery_sync = NULL WHERE id = $1
+        AND status = 'searching' AND battery_sync->>'action' = 'book'`, [trip.id]);
+      if (!confirmed || !confirmed.rowCount) {
+        await db.query(`UPDATE veo.trips SET status = 'cancelled', battery_sync = '{"action":"cancel"}', updated_at = now()
+          WHERE id = $1 AND status = 'searching' AND battery_sync->>'action' = 'book'`, [trip.id]);
+        await syncBattery(ctx, trip.id);
+        throw conflict('battery_booking_failed', 'Chưa xác nhận được lượt gửi pin. Chuyến chưa được đặt. Hãy kiểm tra lượt gửi rồi thử lại.');
       }
     }
     await dispatchTrip(ctx, trip.id);
@@ -1775,22 +1861,26 @@ async function veoCustomerRoutes(app, ctx) {
     const { id } = z6.object({ id: z6.uuid() }).parse(req.params);
     return getTrip(id, me.sub);
   });
-  app.post("/trips/:id/cancel", async (req) => {
-    const me = await requireVeo(req, "customer");
+  app.post('/trips/:id/cancel', async (req) => {
+    const me = await requireVeo(req, 'customer');
     const { id } = z6.object({ id: z6.uuid() }).parse(req.params);
     const t = await withTx(db, async (tx) => {
-      const t2 = await one(tx, "SELECT * FROM veo.trips WHERE id = $1 AND customer_id = $2 FOR UPDATE", [id, me.sub]);
-      if (!t2) throw notFound("Kh\xF4ng t\xECm th\u1EA5y chuy\u1EBFn");
-      if (!["searching", "assigned", "arrived"].includes(t2.status)) throw conflict("cannot_cancel", "Chuy\u1EBFn \u0111\xE3 b\u1EAFt \u0111\u1EA7u, kh\xF4ng h\u1EE7y \u0111\u01B0\u1EE3c");
-      const refund = t2.payment_method === "transfer" && t2.paid_at && t2.fare > t2.discount_vnd ? t2.payment_simulated ? "reversed" : "pending" : null;
+      const t = await one(tx, 'SELECT * FROM veo.trips WHERE id = $1 AND customer_id = $2 FOR UPDATE', [id, me.sub]);
+      if (!t) throw notFound('Không tìm thấy chuyến');
+      if (!['searching', 'assigned', 'arrived'].includes(t.status)) throw conflict('cannot_cancel', 'Chuyến đã bắt đầu, không hủy được');
+      const refund=t.payment_method==='transfer' && t.paid_at && t.fare>t.discount_vnd
+        ? (t.payment_simulated ? 'reversed' : 'pending') : null;
       await tx.query(`UPDATE veo.trips SET status='cancelled',updated_at=now(),refund_status=$2,
-        refund_requested_at=CASE WHEN $2::text IS NOT NULL THEN now() END WHERE id=$1`, [id, refund]);
-      if (refund) await ctx.notifyUser(tx, me.sub, "\u0110\xE3 h\u1EE7y chuy\u1EBFn " + t2.code, refund === "reversed" ? "\u0110\xE3 ho\xE0n t\xE1c thanh to\xE1n th\u1EED nghi\u1EC7m. Kh\xF4ng ph\xE1t sinh giao d\u1ECBch ng\xE2n h\xE0ng." : "\u0110\xE3 ghi nh\u1EADn y\xEAu c\u1EA7u ho\xE0n ti\u1EC1n. Li\xEAn h\u1EC7 h\u1ED7 tr\u1EE3 \u0111\u1EC3 \u0111\u1ED1i so\xE1t v\u1EDBi ng\xE2n h\xE0ng.", { tripId: id });
+        battery_sync=CASE WHEN reloop_submission_id IS NOT NULL THEN '{"action":"cancel"}'::jsonb END,
+        refund_requested_at=CASE WHEN $2::text IS NOT NULL THEN now() END WHERE id=$1`, [id,refund]);
+      if (refund) await ctx.notifyUser(tx,me.sub,'Đã hủy chuyến '+t.code,refund==='reversed'
+        ? 'Đã hoàn tác thanh toán thử nghiệm. Không phát sinh giao dịch ngân hàng.'
+        : 'Đã ghi nhận yêu cầu hoàn tiền. Liên hệ hỗ trợ để đối soát với ngân hàng.',{tripId:id});
       await tx.query(`UPDATE veo.trip_offers SET status = 'expired' WHERE trip_id = $1 AND status = 'pending'`, [id]);
-      if (t2.driver_id) await ctx.notifyUser(tx, t2.driver_id, "Kh\xE1ch \u0111\xE3 h\u1EE7y chuy\u1EBFn", `Chuy\u1EBFn ${t2.code} \u0111\xE3 b\u1ECB h\u1EE7y`, { tripId: id });
-      return t2;
+      if (t.driver_id) await ctx.notifyUser(tx, t.driver_id, 'Khách đã hủy chuyến', `Chuyến ${t.code} đã bị hủy`, { tripId: id });
+      return t;
     });
-    if (t.reloop_submission_id) await ctx.reloop("POST", "/integration/v1/trips/cancelled", { externalTripId: t.code });
+    if (t.reloop_submission_id) await syncBattery(ctx, id);
     return getTrip(id, me.sub);
   });
   app.get("/notifications", async (req) => {
@@ -1830,40 +1920,30 @@ async function veoCustomerRoutes(app, ctx) {
     const t = await one(db, `SELECT t.*, u.name AS driver_name, d.vehicle_name, d.plate, d.rating, d.lat AS driver_lat, d.lng AS driver_lng
       FROM veo.trips t LEFT JOIN veo.users u ON u.id = t.driver_id LEFT JOIN veo.drivers d ON d.user_id = t.driver_id
       WHERE t.id = $1 AND t.customer_id = $2`, [id, customerId]);
-    if (!t) throw notFound("Kh\xF4ng t\xECm th\u1EA5y chuy\u1EBFn");
+    if (!t) throw notFound('Không tìm thấy chuyến');
     let battery = null;
-    let batteryHeld = t.battery_note ? { submissionId: t.battery_note.submissionId, code: t.battery_note.code, reason: t.battery_note.reason, at: t.battery_note.at } : null;
-    if (withBattery && t.reloop_submission_id) {
-      const r = await ctx.reloop("GET", `/integration/v1/trips/${encodeURIComponent(t.code)}/battery`).catch(() => null);
-      if (r && r.status < 400 && r.body.hasBattery) {
+    // Tài xế chuyến này không nhận pin → app khách hiện rõ, lượt gửi đang "Chờ ghép"
+    let batteryHeld = t.battery_note
+      ? { submissionId: t.battery_note.submissionId, code: t.battery_note.code, reason: t.battery_note.reason, at: t.battery_note.at } : null;
+    let batterySyncPending = !!t.battery_sync;
+    let released = false;
+    if (withBattery && t.reloop_submission_id && !batterySyncPending && t.status !== 'cancelled') {
+      const r = await ctx.reloop('GET', `/integration/v1/trips/${encodeURIComponent(t.code)}/battery`).catch(() => null);
+      if (r?.status === 200 && r.body?.hasBattery === true && r.body.submission?.id === t.reloop_submission_id) {
         const s = r.body.submission;
         battery = { submissionId: s.id, code: s.code, status: s.status, statusLabel: s.statusLabel, totalCount: s.totalCount, estimatedGrams: s.estimatedGrams, qrCode: s.qrCode };
-      } else if (r && r.status < 400 && r.body.held) {
+      } else if (r?.status === 200 && r.body?.hasBattery === false && r.body.held?.submissionId === t.reloop_submission_id) {
         batteryHeld = r.body.held;
-      }
+      } else if (r?.status === 200 && r.body?.hasBattery === false && r.body.releasedId === t.reloop_submission_id) {
+        released = true;
+      } else batterySyncPending = true;
     }
     return {
-      id: t.id,
-      code: t.code,
-      status: t.status,
-      vehicleType: t.vehicle_type,
-      vehicleName: VEHICLE_NAME[t.vehicle_type],
-      pickup: t.pickup,
-      dropoff: t.dropoff,
-      distanceKm: t.distance_km,
-      fare: t.fare,
-      createdAt: t.created_at,
-      discount: t.discount_vnd ?? 0,
-      total: t.fare - (t.discount_vnd ?? 0),
-      promoCode: t.promo_code,
-      paymentMethod: t.payment_method,
-      paid: !!t.paid_at,
-      refundStatus: t.refund_status,
-      unreadMessages: withBattery ? (await one(db, `SELECT count(*)::int AS n FROM veo.trip_messages WHERE trip_id = $1 AND sender_id <> $2 AND read_at IS NULL`, [t.id, customerId])).n : 0,
-      hasBattery: !!t.reloop_submission_id && !batteryHeld,
-      battery,
-      batteryHeld,
-      dispatchPriority: t.dispatch_priority ?? null,
+      id: t.id, code: t.code, status: t.status, vehicleType: t.vehicle_type, vehicleName: VEHICLE_NAME[t.vehicle_type               ],
+      pickup: t.pickup, dropoff: t.dropoff, distanceKm: t.distance_km, fare: t.fare, createdAt: t.created_at,
+      discount: t.discount_vnd ?? 0, total: t.fare - (t.discount_vnd ?? 0), promoCode: t.promo_code, paymentMethod: t.payment_method, paid: !!t.paid_at, refundStatus:t.refund_status,
+      unreadMessages: withBattery ? (await one (db, `SELECT count(*)::int AS n FROM veo.trip_messages WHERE trip_id = $1 AND sender_id <> $2 AND read_at IS NULL`, [t.id, customerId])) .n : 0,
+      hasBattery: !!t.reloop_submission_id && !batteryHeld && !released && t.status !== 'cancelled', batterySyncPending, battery, batteryHeld, dispatchPriority: t.dispatch_priority ?? null,
       driver: t.driver_id ? { name: t.driver_name, vehicleName: t.vehicle_name, plate: t.plate, rating: t.rating, lat: t.driver_lat, lng: t.driver_lng } : null
     };
   }
@@ -1945,57 +2025,67 @@ async function veoDriverRoutes(app, ctx) {
     if (r.status >= 400) throw new AppError(r.status, r.body?.code ?? "reloop_error", r.body?.message ?? "ReLoop ch\u01B0a nh\u1EADn \u0111\u01B0\u1EE3c thay \u0111\u1ED5i, th\u1EED l\u1EA1i sau");
     return { available: true, ...r.body };
   });
-  app.get("/driver/offers", async (req) => {
-    const me = await requireVeo(req, "driver");
+  app.get('/driver/offers', async (req) => {
+    const me = await requireVeo(req, 'driver');
     await expireStaleOffers(ctx);
     const rows = await many(db, `SELECT o.id AS offer_id, o.created_at AS offered_at, t.* FROM veo.trip_offers o JOIN veo.trips t ON t.id = o.trip_id
       WHERE o.driver_id = $1 AND o.status = 'pending' AND t.status = 'searching' ORDER BY o.created_at`, [me.sub]);
-    const ttlMs = DISPATCH.offerTtlSec * 1e3;
+    const ttlMs = DISPATCH.offerTtlSec * 1000;
     const offers = await Promise.all(rows.map(async (t) => ({
-      offerId: t.offer_id,
-      trip: await tripView(t),
-      expiresAtMs: new Date(t.offered_at).getTime() + ttlMs
+      offerId: t.offer_id, trip: await tripView(t),
+      expiresAtMs: Math.min(new Date(t.offered_at).getTime() + ttlMs, new Date(t.created_at).getTime() + DISPATCH.searchTimeoutSec * 1000)
     })));
-    const serverNowMs = offers.length ? Number((await one(db, "SELECT floor(extract(epoch FROM clock_timestamp()) * 1000) AS ms")).ms) : Date.now();
-    return { serverNowMs, ttlMs, offers: offers.filter((o) => o.expiresAtMs > serverNowMs) };
+    // Dùng cùng đồng hồ PostgreSQL với lệnh nhận chuyến, kể cả khi giờ điện thoại bị lệch.
+    const serverNowMs = offers.length
+      ? Number((await one(db, 'SELECT floor(extract(epoch FROM clock_timestamp()) * 1000) AS ms')).ms)
+      : Date.now();
+    return { serverNowMs, ttlMs, offers: offers.filter(o => o.expiresAtMs > serverNowMs) };
   });
-  app.post("/driver/offers/:id/accept", async (req) => {
-    const me = await requireVeo(req, "driver");
+  app.post('/driver/offers/:id/accept', async (req) => {
+    const me = await requireVeo(req, 'driver');
     const { id } = z7.object({ id: z7.uuid() }).parse(req.params);
+    // Tài xế báo túi thu gom đã đầy ngay lúc nhận: nhận chuyến nhưng không nhận pin
     const { bagFull } = z7.object({ bagFull: z7.boolean().optional() }).parse(req.body ?? {});
     let holdReason = null;
     const { o, pending } = await withTx(db, async (tx) => {
-      const d = await one(tx, "SELECT online, status, vehicle_type FROM veo.drivers WHERE user_id = $1 FOR UPDATE", [me.sub]);
-      const o2 = await one(tx, `SELECT o.*, t.status AS trip_status, t.vehicle_type, t.code, t.reloop_submission_id, t.customer_id,
-        o.created_at <= clock_timestamp() - make_interval(secs => $3) AS expired FROM veo.trip_offers o
-        JOIN veo.trips t ON t.id = o.trip_id WHERE o.id = $1 AND o.driver_id = $2 FOR UPDATE OF t, o`, [id, me.sub, DISPATCH.offerTtlSec]);
-      if (!o2) throw notFound("Kh\xF4ng t\xECm th\u1EA5y \u0111\u01A1n");
-      if (o2.status !== "pending" || o2.trip_status !== "searching") throw conflict("offer_expired", "\u0110\u01A1n \u0111\xE3 h\u1EBFt h\u1EA1n ho\u1EB7c \u0111\xE3 c\xF3 t\xE0i x\u1EBF kh\xE1c nh\u1EADn");
+      // Hai lời mời khác nhau có thể cùng đến trước lần bấm nhận đầu tiên.
+      const d = await one(tx, 'SELECT online, status, vehicle_type FROM veo.drivers WHERE user_id = $1 FOR UPDATE', [me.sub]);
+      const o = await one(tx, `SELECT o.*, t.status AS trip_status, t.vehicle_type, t.code, t.reloop_submission_id, t.customer_id,
+        (o.created_at <= clock_timestamp() - make_interval(secs => $3)
+        OR t.created_at <= clock_timestamp() - make_interval(secs => $4)) AS expired FROM veo.trip_offers o
+        JOIN veo.trips t ON t.id = o.trip_id WHERE o.id = $1 AND o.driver_id = $2 FOR UPDATE OF t, o`, [id, me.sub, DISPATCH.offerTtlSec, DISPATCH.searchTimeoutSec]);
+      if (!o) throw notFound('Không tìm thấy đơn');
+      if (o.status !== 'pending' || o.trip_status !== 'searching') throw conflict('offer_expired', 'Đơn đã hết hạn hoặc đã có tài xế khác nhận');
       const busy = await one(tx, `SELECT 1 FROM veo.trips WHERE driver_id = $1 AND status IN ('assigned','arrived','in_progress')`, [me.sub]);
-      if (!d?.online || d.status !== "active" || d.vehicle_type !== o2.vehicle_type || busy || o2.expired) {
+      if (!d?.online || d.status !== 'active' || d.vehicle_type !== o.vehicle_type || busy || o.expired) {
         await tx.query("UPDATE veo.trip_offers SET status = 'expired' WHERE id = $1", [id]);
-        return { o: null, pending: [{ trip_id: o2.trip_id }] };
+        return { o: null, pending: [{ trip_id: o.trip_id }] };
       }
-      if (o2.reloop_submission_id && bagFull) {
-        holdReason = "T\xFAi thu gom c\u1EE7a t\xE0i x\u1EBF \u0111\xE3 \u0111\u1EA7y";
-      } else if (o2.reloop_submission_id) {
-        const r = await ctx.reloop("POST", "/integration/v1/trips/driver-assigned", { externalTripId: o2.code, externalDriverId: me.sub }).catch(() => null);
-        if (!r || r.status >= 400) holdReason = r?.body?.details?.reason ?? r?.body?.message ?? "T\xE0i x\u1EBF chuy\u1EBFn n\xE0y kh\xF4ng nh\u1EADn pin";
+      if (o.reloop_submission_id && bagFull) {
+        holdReason = 'Túi thu gom của tài xế đã đầy';
+      } else if (o.reloop_submission_id) {
+        // Tài xế vừa hết túi / tắt nhận pin sau khi có đơn: vẫn nhận chuyến, lượt gửi pin về "Chờ ghép"
+        const r = await ctx.reloop('POST', '/integration/v1/trips/driver-assigned', { externalTripId: o.code, externalDriverId: me.sub }).catch(() => null);
+        if (r?.status === 422 && r.body?.code === 'driver_not_eligible') holdReason = r.body.details?.reason ?? 'Tài xế chuyến này không nhận pin';
+        else if (r?.status === 404 && (await readTripBattery(ctx, { code: o.code, reloop_submission_id: o.reloop_submission_id }))?.released) {
+          await tx.query('UPDATE veo.trips SET reloop_submission_id = NULL WHERE id = $1', [o.trip_id]);
+        } else if (r?.status !== 200 || r.body?.ok !== true) throw conflict('battery_unavailable', 'Chưa xác nhận được lượt gửi pin với ReLoop. Hãy thử nhận lại.');
       }
       await tx.query(`UPDATE veo.trip_offers SET status = 'accepted' WHERE id = $1`, [id]);
-      await tx.query(`UPDATE veo.trips SET status = 'assigned', driver_id = $2, updated_at = now() WHERE id = $1`, [o2.trip_id, me.sub]);
+      await tx.query(`UPDATE veo.trips SET status = 'assigned', driver_id = $2, updated_at = now(), battery_sync = $3 WHERE id = $1`,
+        [o.trip_id, me.sub, holdReason ? JSON.stringify({ action: 'hold', reason: holdReason }) : null]);
       const profile = await one(tx, `SELECT u.name, d.plate FROM veo.users u JOIN veo.drivers d ON d.user_id = u.id WHERE u.id = $1`, [me.sub]);
-      await ctx.notifyUser(tx, o2.customer_id, "\u0110\xE3 c\xF3 t\xE0i x\u1EBF", `${profile.name} \xB7 ${profile.plate} \u0111ang \u0111\u1EBFn \u0111i\u1EC3m \u0111\xF3n`, { tripId: o2.trip_id });
-      const pending2 = await many(tx, `UPDATE veo.trip_offers SET status = 'expired'
+      await ctx.notifyUser(tx, o.customer_id, 'Đã có tài xế', `${profile.name} · ${profile.plate} đang đến điểm đón`, { tripId: o.trip_id });
+      const pending = await many(tx, `UPDATE veo.trip_offers SET status = 'expired'
         WHERE driver_id = $1 AND status = 'pending' RETURNING trip_id`, [me.sub]);
-      return { o: o2, pending: pending2 };
+      return { o, pending };
     });
     for (const other of pending) {
-      await dispatchTrip(ctx, other.trip_id).catch((err) => app.log.warn({ err }, "L\u1ED7i gh\xE9p l\u1EA1i chuy\u1EBFn"));
+      await dispatchTrip(ctx, other.trip_id).catch((err) => app.log.warn({ err }, 'Lỗi ghép lại chuyến'));
     }
-    if (!o) throw conflict("offer_expired", "\u0110\u01A1n \u0111\xE3 qu\xE1 h\u1EA1n, t\xE0i x\u1EBF \u0111ang b\u1EADn ho\u1EB7c xe kh\xF4ng ph\xF9 h\u1EE3p");
-    if (holdReason) await holdBattery(ctx, { id: o.trip_id, code: o.code, reloop_submission_id: o.reloop_submission_id }, holdReason);
-    if (bagFull) await ctx.reloop("PATCH", `/integration/v1/drivers/${encodeURIComponent(me.sub)}/shift`, { acceptingPins: false }).catch(() => null);
+    if (!o) throw conflict('offer_expired', 'Đơn đã quá hạn, tài xế đang bận hoặc xe không phù hợp');
+    if (holdReason) await syncBattery(ctx, o.trip_id);
+    if (bagFull) await ctx.reloop('PATCH', `/integration/v1/drivers/${encodeURIComponent(me.sub)}/shift`, { acceptingPins: false }).catch(() => null);
     return currentTrip(me.sub, o.trip_id);
   });
   app.post("/driver/offers/:id/decline", async (req) => {
@@ -2016,34 +2106,36 @@ async function veoDriverRoutes(app, ctx) {
     start: { from: ["arrived"], to: "in_progress" },
     complete: { from: ["in_progress"], to: "completed", title: "\u0110\xE3 \u0111\u1EBFn n\u01A1i", body: "C\u1EA3m \u01A1n b\u1EA1n \u0111\xE3 \u0111i c\xF9ng TTAP" }
   };
-  app.post("/driver/trips/:id/:step", async (req) => {
-    const me = await requireVeo(req, "driver");
-    const { id, step } = z7.object({ id: z7.uuid(), step: z7.enum(["arrived", "start", "complete"]) }).parse(req.params);
+  app.post('/driver/trips/:id/:step', async (req) => {
+    const me = await requireVeo(req, 'driver');
+    const { id, step } = z7.object({ id: z7.uuid(), step: z7.enum(['arrived', 'start', 'complete']) }).parse(req.params);
     const s = STEP[step];
     const done = await withTx(db, async (tx) => {
-      const t = await one(tx, "SELECT * FROM veo.trips WHERE id = $1 AND driver_id = $2 FOR UPDATE", [id, me.sub]);
-      if (!t) throw notFound("Kh\xF4ng t\xECm th\u1EA5y chuy\u1EBFn");
-      if (!s.from.includes(t.status)) throw conflict("invalid_step", "Thao t\xE1c kh\xF4ng h\u1EE3p l\u1EC7 v\u1EDBi tr\u1EA1ng th\xE1i chuy\u1EBFn hi\u1EC7n t\u1EA1i");
-      if (step === "start" && t.payment_method === "transfer" && !t.paid_at) {
-        throw conflict("payment_required", "Ch\u1EDD kh\xE1ch thanh to\xE1n VietQR ho\u1EB7c \u0111\u1ED5i sang ti\u1EC1n m\u1EB7t tr\u01B0\u1EDBc khi b\u1EAFt \u0111\u1EA7u.");
+      const t = await one(tx, 'SELECT * FROM veo.trips WHERE id = $1 AND driver_id = $2 FOR UPDATE', [id, me.sub]);
+      if (!t) throw notFound('Không tìm thấy chuyến');
+      if (!s.from.includes(t.status)) throw conflict('invalid_step', 'Thao tác không hợp lệ với trạng thái chuyến hiện tại');
+      if (step === 'start' && t.payment_method === 'transfer' && !t.paid_at) {
+        throw conflict('payment_required','Chờ khách thanh toán VietQR hoặc đổi sang tiền mặt trước khi bắt đầu.');
       }
-      if (step === "start" && t.reloop_submission_id) {
-        const r = await ctx.reloop("GET", `/integration/v1/trips/${encodeURIComponent(t.code)}/battery`);
-        if (r.status < 400 && r.body.hasBattery && r.body.submission.status === "waiting_driver") {
-          throw conflict("battery_pending", "H\xE3y qu\xE9t tem t\xFAi nh\u1EADn pin, ho\u1EB7c t\u1EEB ch\u1ED1i nh\u1EADn pin, tr\u01B0\u1EDBc khi b\u1EAFt \u0111\u1EA7u chuy\u1EBFn");
+      if (step === 'start' && t.reloop_submission_id) {
+        const state = await readTripBattery(ctx, t);
+        if (t.battery_sync || !state || (!state.released && !['waiting_driver', 'picked_up', 'rejected', 'deposited', 'completed', 'on_hold', 'not_credited'].includes(state.submission.status)))
+          throw conflict('battery_unavailable', 'Chưa xác nhận được trạng thái pin với ReLoop. Hãy thử lại sau.');
+        if (state.submission?.status === 'waiting_driver') {
+          throw conflict('battery_pending', 'Hãy quét tem túi nhận pin, hoặc từ chối nhận pin, trước khi bắt đầu chuyến');
         }
       }
       await tx.query(`UPDATE veo.trips SET status = $2, updated_at = now() WHERE id = $1`, [id, s.to]);
       if (s.title) await ctx.notifyUser(tx, t.customer_id, s.title, s.body, { tripId: id });
-      if (step === "complete" && t.payment_method === "cash") await settleCash(tx, t);
-      if (step === "complete" && t.payment_method === "transfer") {
-        if (t.paid_at) await settleTransfer(tx, t);
-        else if (!t.legacy_payment) throw conflict("payment_required", "Ch\u01B0a x\xE1c nh\u1EADn thanh to\xE1n.");
+      if (step === 'complete' && t.payment_method === 'cash') await settleCash(tx, t);
+      if (step === 'complete' && t.payment_method === 'transfer') {
+        if (t.paid_at) await settleTransfer(tx,t);
+        else if (!t.legacy_payment) throw conflict('payment_required','Chưa xác nhận thanh toán.');
       }
-      return step === "complete" ? t.promo_code : null;
+      return step === 'complete' ? t.promo_code : null;
     });
     if (done) {
-      await ctx.reloop("POST", "/integration/v1/vouchers/usage", { codes: [{ code: done, usedAt: (/* @__PURE__ */ new Date()).toISOString() }] }).catch(() => null);
+      await ctx.reloop('POST', '/integration/v1/vouchers/usage', { codes: [{ code: done, usedAt: new Date().toISOString() }] }).catch(() => null);
     }
     return currentTrip(me.sub, id);
   });
@@ -2052,30 +2144,17 @@ async function veoDriverRoutes(app, ctx) {
     return tripView(t);
   }
   async function tripView(t) {
-    const cust = await one(db, "SELECT name, phone FROM veo.users WHERE id = $1", [t.customer_id]);
-    let battery = null;
-    if (t.reloop_submission_id) {
-      const r = await ctx.reloop("GET", `/integration/v1/trips/${encodeURIComponent(t.code)}/battery`);
-      if (r.status < 400 && r.body.hasBattery) battery = r.body.submission;
-    }
+    const cust = await one(db, 'SELECT name, phone FROM veo.users WHERE id = $1', [t.customer_id]);
+    const state = t.reloop_submission_id && !t.battery_sync ? await readTripBattery(ctx, t) : null;
+    const battery = state?.submission ?? null;
+    const batteryUnavailable = !!t.reloop_submission_id && !state;
     return {
-      id: t.id,
-      code: t.code,
-      status: t.status,
-      vehicleType: t.vehicle_type,
-      vehicleName: VEHICLE_NAME[t.vehicle_type],
-      pickup: t.pickup,
-      dropoff: t.dropoff,
-      distanceKm: t.distance_km,
-      fare: t.fare,
-      discount: t.discount_vnd ?? 0,
-      total: t.fare - (t.discount_vnd ?? 0),
-      paymentMethod: t.payment_method,
-      paid: !!t.paid_at,
-      customer: { name: cust.name, phoneMasked: cust.phone.replace(/^(\d{3})\d{4}/, "$1****") },
-      unreadMessages: (await one(db, `SELECT count(*)::int AS n FROM veo.trip_messages WHERE trip_id = $1 AND sender_id <> $2 AND read_at IS NULL`, [t.id, t.driver_id ?? t.customer_id])).n,
-      hasBattery: !!battery,
-      battery
+      id: t.id, code: t.code, status: t.status, vehicleType: t.vehicle_type, vehicleName: VEHICLE_NAME[t.vehicle_type               ],
+      pickup: t.pickup, dropoff: t.dropoff, distanceKm: t.distance_km, fare: t.fare,
+      discount: t.discount_vnd ?? 0, total: t.fare - (t.discount_vnd ?? 0), paymentMethod: t.payment_method, paid: !!t.paid_at,
+      customer: { name: cust.name, phoneMasked: cust.phone.replace(/^(\d{3})\d{4}/, '$1****') },
+      unreadMessages: (await one (db, `SELECT count(*)::int AS n FROM veo.trip_messages WHERE trip_id = $1 AND sender_id <> $2 AND read_at IS NULL`, [t.id, t.driver_id ?? t.customer_id])) .n,
+      hasBattery: !!battery || batteryUnavailable, batteryUnavailable, battery
     };
   }
 }
@@ -2101,20 +2180,22 @@ async function veoService(app, { db }) {
       reply.code(202);
       return { queued: true };
     });
-    r.post("/promo-codes", async (req, reply) => {
-      const b = z8.object({ requestId: z8.string().min(8), externalUserId: z8.string(), title: z8.string().max(120), voucherId: z8.string(), validTo: z8.iso.date() }).parse(req.body);
-      const u = await one(db, "SELECT id FROM veo.users WHERE id::text = $1", [b.externalUserId]);
-      if (!u) return reply.code(404).send({ code: "user_not_found", message: "Kh\xF4ng c\xF3 ng\u01B0\u1EDDi d\xF9ng" });
-      const ex = await one(db, "SELECT code FROM veo.promo_codes WHERE request_id = $1", [b.requestId]);
+    r.post('/promo-codes', async (req, reply) => {
+      const b = z8.object({ requestId: z8.string().min(8), externalUserId: z8.string(), title: z8.string().max(120), voucherId: z8.string(), validTo: z8.iso.date(),
+        valueVnd: z8.number().int().positive().max(10_000_000),
+        discountPct: z8.number().int().min(1).max(100).nullable(),
+        vehicleScope: z8.enum(['all', 'bike', 'car']) }).parse(req.body);
+      const u = await one(db, 'SELECT id FROM veo.users WHERE id::text = $1', [b.externalUserId]);
+      if (!u) return reply.code(404).send({ code: 'user_not_found', message: 'Không có người dùng' });
+      const ex = await one(db, 'SELECT code FROM veo.promo_codes WHERE request_id = $1', [b.requestId]);
       if (ex) return { code: ex.code, duplicate: true };
-      const pct = b.title.match(/(\d+)\s*%/);
-      const vnd = b.title.match(/([\d.]+)\s*đ/g);
-      const toInt = (x) => x ? Number(x.replace(/[^\d]/g, "")) : null;
-      const code = `VEO${randomUUID().replace(/-/g, "").slice(0, 7).toUpperCase()}`;
-      await db.query(
-        `INSERT INTO veo.promo_codes (code, user_id, title, discount_vnd, discount_pct, max_vnd, source, request_id, valid_to) VALUES ($1,$2,$3,$4,$5,$6,'reloop',$7,$8)`,
-        [code, u.id, b.title, pct ? null : toInt(vnd?.[0]), pct ? Number(pct[1]) : null, pct ? toInt(vnd?.[vnd.length - 1]) : null, b.requestId, b.validTo]
-      );
+      // Giá trị, mức trần và loại xe là dữ liệu đã kiểm tra. Tên chỉ dùng để hiển thị.
+      const code = `VEO${randomUUID().replace(/-/g, '').slice(0, 7).toUpperCase()}`;
+      const amount = b.discountPct === null ? b.valueVnd : null;
+      const cap = b.discountPct === null ? null : b.valueVnd;
+      await db.query(`INSERT INTO veo.promo_codes (code, user_id, title, discount_vnd, discount_pct, max_vnd, source, request_id, valid_to, vehicle_scope)
+        VALUES ($1,$2,$3,$4,$5,$6,'reloop',$7,$8,$9)`,
+        [code, u.id, b.title, amount, b.discountPct, cap, b.requestId, b.validTo, b.vehicleScope]);
       reply.code(201);
       return { code };
     });
@@ -2146,7 +2227,7 @@ async function veoService(app, { db }) {
 function startVeoJobs(app, db) {
   const ctx = makeVeoCtx(app, db);
   const t = setInterval(() => {
-    expireStaleOffers(ctx).catch((e) => app.log.warn({ e }, "H\u1EBFt h\u1EA1n l\u1EDDi m\u1EDDi l\u1ED7i"));
+    expireStaleOffers(ctx).then(() => retryBatterySync(ctx)).catch((e) => app.log.warn({ e }, "H\u1EBFt h\u1EA1n l\u1EDDi m\u1EDDi l\u1ED7i"));
   }, 5e3);
   app.addHook("onClose", async () => clearInterval(t));
 }
@@ -2246,7 +2327,7 @@ async function raise(tx, rule, subjectType, subjectId, score, evidence, submissi
   const a = await one(
     tx,
     `INSERT INTO reloop.fraud_alert (code, rule, subject_type, subject_id, score, evidence, submission_ids)
-    VALUES ('GL-' || lpad(nextval('reloop.fraud_code_seq')::text, 4, '0'), $1,$2,$3,$4,$5,$6) RETURNING alert_id, code`,
+    VALUES ('GL-' || reloop.code_suffix(nextval('reloop.fraud_code_seq')), $1,$2,$3,$4,$5,$6) RETURNING alert_id, code`,
     [rule, subjectType, subjectId, score, JSON.stringify(evidence), submissionIds]
   );
   await audit(tx, "system", "fraud.alert_raised", "fraud_alert", a.alert_id, { code: a.code, rule, score, submissionIds });
@@ -2518,7 +2599,7 @@ async function requestOpen(db, driverId, sessionId, input2) {
     const c = await one(
       tx,
       `INSERT INTO reloop.bin_command (code, client_request_id, session_id, bin_id, slot, submission_id, qr_tag_id)
-      VALUES ('CMD-' || lpad(nextval('reloop.command_code_seq')::text, 4, '0'), $1,$2,$3,$4,$5,$6) RETURNING code`,
+      VALUES ('CMD-' || reloop.code_suffix(nextval('reloop.command_code_seq')), $1,$2,$3,$4,$5,$6) RETURNING code`,
       [input2.clientRequestId, sessionId, s.bin_id, slot.slot, sub.submission_id, tag.qr_tag_id]
     );
     await audit(tx, `driver:${driverId}`, "deposit.open_requested", "battery_submission", sub.submission_id, { submissionId: sub.submission_id, binId: s.bin_id, slot: slot.slot, command: c.code });
@@ -2649,7 +2730,8 @@ async function applyWeight(db, binId, m) {
       if (c.bin_id !== binId) return reject("wrong_bin");
       if (c.status === "weighed") return reject("already_weighed");
       if (c.status === "abandoned" || c.status === "failed") return reject("command_closed");
-      const sub = await one(tx, `SELECT s.*, c.external_customer_id, d.external_driver_id FROM reloop.battery_submission s
+      const sub = await one(tx, `SELECT s.*, c.external_customer_id, d.external_driver_id, cv.snapshot AS rules_at_booking FROM reloop.battery_submission s
+        LEFT JOIN reloop.config_version cv ON cv.version = s.config_version
         JOIN reloop.customer c USING (customer_id) LEFT JOIN reloop.driver d ON d.driver_id = s.assigned_driver_id
         WHERE s.submission_id = $1 FOR UPDATE OF s`, [c.submission_id]);
       const tag = c.qr_tag_id ? await one(tx, "SELECT * FROM reloop.qr_tag WHERE qr_tag_id = $1 FOR UPDATE", [c.qr_tag_id]) : null;
@@ -2659,7 +2741,9 @@ async function applyWeight(db, binId, m) {
       const cfg = await getConfig(tx);
       const dev = sub.estimated_grams > 0 ? Math.abs(m.grams - sub.estimated_grams) / sub.estimated_grams * 100 : 100;
       const deviation = Math.round(dev * 100) / 100;
-      const reconcile = deviation <= cfg.weigh_match_pct ? "match" : deviation <= cfg.weigh_review_pct ? "review" : "mismatch";
+      const matchPct = sub.rules_at_booking?.weigh_match_pct ?? cfg.weigh_match_pct;
+      const reviewPct = sub.rules_at_booking?.weigh_review_pct ?? cfg.weigh_review_pct;
+      const reconcile = deviation <= matchPct ? 'match' : deviation <= reviewPct ? 'review' : 'mismatch';
       await tx.query(`UPDATE reloop.bin_command SET status = 'weighed', weighed_at = now(), acked_at = coalesce(acked_at, now()) WHERE command_id = $1`, [c.command_id]);
       await tx.query(
         `UPDATE reloop.battery_submission SET measured_grams = $2, reconcile_result = $3, deviation_pct = $4, bin_id = $5,
@@ -2679,7 +2763,7 @@ async function applyWeight(db, binId, m) {
       const doc = await one(
         tx,
         `INSERT INTO reloop.handover_doc (code, submission_id, payload)
-        VALUES ('CT-' || to_char(now() AT TIME ZONE 'Asia/Ho_Chi_Minh', 'MMDD') || '-' || lpad(nextval('reloop.doc_code_seq')::text, 4, '0'), $1, $2) RETURNING code`,
+        VALUES ('CT-' || to_char(now() AT TIME ZONE 'Asia/Ho_Chi_Minh', 'MMDD') || '-' || reloop.code_suffix(nextval('reloop.doc_code_seq')), $1, $2) RETURNING code`,
         [sub.submission_id, JSON.stringify({
           submissionCode: sub.code,
           items: items2.map((i) => ({ type: i.type_name, quantity: i.quantity })),
@@ -2777,7 +2861,7 @@ async function selfDropOpen(db, customerId, submissionId, input2) {
     const c = await one(
       tx,
       `INSERT INTO reloop.bin_command (code, client_request_id, session_id, bin_id, slot, submission_id, qr_tag_id)
-      VALUES ('CMD-' || lpad(nextval('reloop.command_code_seq')::text, 4, '0'), $1,$2,$3,$4,$5,NULL) RETURNING code`,
+      VALUES ('CMD-' || reloop.code_suffix(nextval('reloop.command_code_seq')), $1,$2,$3,$4,$5,NULL) RETURNING code`,
       [input2.clientRequestId, s.session_id, b.bin_id, slot.slot, submissionId]
     );
     await tx.query(`UPDATE reloop.battery_submission SET status = 'dropping', self_drop = true, assigned_driver_id = NULL, version = version + 1, updated_at = now()
@@ -3018,7 +3102,7 @@ async function fileComplaint(db, role, userId, s, body) {
   const c = await one(
     db,
     `INSERT INTO reloop.complaint (code, submission_id, filed_by_role, filed_by_id, reason, description)
-    VALUES ('KN-' || lpad(nextval('reloop.complaint_code_seq')::text, 4, '0'), $1,$2,$3,$4,$5) RETURNING complaint_id, code, status, created_at`,
+    VALUES ('KN-' || reloop.code_suffix(nextval('reloop.complaint_code_seq')), $1,$2,$3,$4,$5) RETURNING complaint_id, code, status, created_at`,
     [s.submission_id, role, userId, body.reason, body.description]
   );
   if (body.photoBase64) {
@@ -3203,59 +3287,55 @@ async function reloopCustomerRoutes(app, { db, notify, veo }) {
       JOIN reloop.battery_submission s USING (submission_id) WHERE s.customer_id = $1 AND h.status = 'held' ORDER BY h.created_at DESC`, [me.customer_id]);
     return { entries: rows.map((r) => r.kind === "redeem" ? { ...r, note: displayLabel(r.note) } : r), heldItems: held, ...await pointsBalance(db, me.customer_id) };
   });
-  app.get("/vouchers", async (req) => {
+  app.get('/vouchers', async (req) => {
     const me = await requireCustomer(req, db);
     const bal = await pointsBalance(db, me.customer_id);
-    const rows = await many(db, `SELECT * FROM reloop.voucher WHERE status = 'open' AND valid_to >= current_date ORDER BY kind DESC, points_cost`);
+    const rows = await many(db, `SELECT * FROM reloop.voucher WHERE status = 'open' AND valid_to >= (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date ORDER BY kind DESC, points_cost`);
     return {
       balance: bal.balance,
       vouchers: rows.map((v) => ({
-        id: v.voucher_id,
-        name: displayLabel(v.name),
-        sponsor: displaySponsor(v.voucher_id, v.sponsor),
-        kind: v.kind,
-        pointsCost: v.points_cost,
-        validTo: v.valid_to,
+        id: v.voucher_id, name: displayLabel(v.name), sponsor: displaySponsor(v.voucher_id, v.sponsor), kind: v.kind, pointsCost: v.points_cost, validTo: v.valid_to,
         quantityLeft: v.quantity_left,
-        conditions: displayLabel(v.conditions),
+        conditions: v.kind === 'ride_discount' ? [
+          v.vehicle_scope === 'bike' ? 'TTAP Bike' : v.vehicle_scope === 'car' ? 'TTAP Car' : 'Mọi loại xe',
+          v.discount_pct ? `Giảm ${v.discount_pct}%, tối đa ${v.value_vnd.toLocaleString('vi-VN')}đ` : `Giảm ${v.value_vnd.toLocaleString('vi-VN')}đ`,
+          displayLabel(v.conditions)
+        ].filter(Boolean).join(' · ') : displayLabel(v.conditions),
         canRedeem: bal.balance >= v.points_cost && (v.quantity_left === null || v.quantity_left > 0),
-        reason: v.quantity_left === 0 ? "\u0110\xE3 h\u1EBFt" : bal.balance < v.points_cost ? "Thi\u1EBFu \u0111i\u1EC3m" : null
+        reason: v.quantity_left === 0 ? 'Đã hết' : bal.balance < v.points_cost ? 'Thiếu điểm' : null
       }))
     };
   });
-  app.post("/vouchers/:id/redeem", async (req, reply) => {
+  app.post('/vouchers/:id/redeem', async (req, reply) => {
     const me = await requireCustomer(req, db);
     const { id } = z13.object({ id: z13.string() }).parse(req.params);
     const out = await withTx(db, async (tx) => {
-      await tx.query("SELECT 1 FROM reloop.customer WHERE customer_id = $1 FOR UPDATE", [me.customer_id]);
-      const v = await one(tx, `SELECT *, to_char(valid_to, 'YYYY-MM-DD') AS valid_to_s FROM reloop.voucher WHERE voucher_id = $1 FOR UPDATE`, [id]);
-      if (!v || v.status !== "open" || new Date(v.valid_to) < new Date((/* @__PURE__ */ new Date()).toDateString())) throw notFound("Voucher kh\xF4ng c\xF2n m\u1EDF");
-      if (v.quantity_left !== null && v.quantity_left <= 0) throw conflict("sold_out", "Voucher v\u1EEBa h\u1EBFt. B\u1EA1n kh\xF4ng b\u1ECB tr\u1EEB \u0111i\u1EC3m, s\u1ED1 d\u01B0 gi\u1EEF nguy\xEAn.");
+      await tx.query('SELECT 1 FROM reloop.customer WHERE customer_id = $1 FOR UPDATE', [me.customer_id]);
+      const v = await one(tx, `SELECT *, valid_to >= (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date AS in_date, to_char(valid_to, 'YYYY-MM-DD') AS valid_to_s FROM reloop.voucher WHERE voucher_id = $1 FOR UPDATE`, [id]);
+      if (!v || v.status !== 'open' || !v.in_date) throw notFound('Voucher không còn mở');
+      if (v.quantity_left !== null && v.quantity_left <= 0) throw conflict('sold_out', 'Voucher vừa hết. Bạn không bị trừ điểm, số dư giữ nguyên.');
       const bal = await pointsBalance(tx, me.customer_id);
-      if (bal.balance < v.points_cost) throw unprocessable("insufficient_points", `B\u1EA1n c\u1EA7n ${v.points_cost} \u0111i\u1EC3m, hi\u1EC7n c\xF3 ${bal.balance} \u0111i\u1EC3m`);
+      if (bal.balance < v.points_cost) throw unprocessable('insufficient_points', `Bạn cần ${v.points_cost} điểm, hiện có ${bal.balance} điểm`);
       const rid = randomUUID3();
       let code;
-      if (v.kind === "ride_discount") {
-        if (takeFault("promoIssueFail")) throw new AppError(502, "promo_issue_failed", "TTAP ch\u01B0a c\u1EA5p \u0111\u01B0\u1EE3c m\xE3. \u0110i\u1EC3m v\xE0 kho voucher gi\u1EEF nguy\xEAn, h\xE3y th\u1EED l\u1EA1i sau.");
-        const r = await veo("POST", "/partner/v1/promo-codes", { requestId: rid, externalUserId: me.external_customer_id, title: displayLabel(v.name), voucherId: v.voucher_id, validTo: v.valid_to_s });
-        if (r.status >= 400) throw new AppError(502, "promo_issue_failed", "TTAP ch\u01B0a c\u1EA5p \u0111\u01B0\u1EE3c m\xE3. \u0110i\u1EC3m v\xE0 kho voucher gi\u1EEF nguy\xEAn, h\xE3y th\u1EED l\u1EA1i sau.");
+      if (v.kind === 'ride_discount') {
+        // TTAP cấp mã giảm chuyến và tự áp cho khách. Lỗi ở đây làm hoàn tác toàn bộ giao dịch.
+        if (!Number.isInteger(v.value_vnd) || v.value_vnd <= 0)
+          throw unprocessable('invalid_discount', 'Voucher chưa có mức giảm hợp lệ. Điểm của bạn được giữ nguyên.');
+        if (takeFault('promoIssueFail')) throw new AppError(502, 'promo_issue_failed', 'TTAP chưa cấp được mã. Điểm và kho voucher giữ nguyên, hãy thử lại sau.');
+        const r = await veo('POST', '/partner/v1/promo-codes', { requestId: rid, externalUserId: me.external_customer_id, title: displayLabel(v.name), voucherId: v.voucher_id, validTo: v.valid_to_s,
+          valueVnd: v.value_vnd, discountPct: v.discount_pct, vehicleScope: v.vehicle_scope });
+        if (r.status < 200 || r.status >= 300 || !r.body?.code) throw new AppError(502, 'promo_issue_failed', 'TTAP chưa cấp được mã. Điểm và kho voucher giữ nguyên, hãy thử lại sau.');
         code = r.body.code;
       } else {
         code = `RL-${rid.slice(0, 4).toUpperCase()}-${rid.slice(9, 13).toUpperCase()}`;
       }
       await tx.query(`INSERT INTO reloop.voucher_redemption (redemption_id, voucher_id, customer_id, code, points) VALUES ($1,$2,$3,$4,$5)`, [rid, v.voucher_id, me.customer_id, code, v.points_cost]);
       await tx.query(`INSERT INTO reloop.point_entry (customer_id, delta, kind, ref_key, note) VALUES ($1,$2,'redeem',$3,$4)`, [me.customer_id, -v.points_cost, `redeem:${rid}`, v.name]);
-      if (v.quantity_left !== null) await tx.query("UPDATE reloop.voucher SET quantity_left = quantity_left - 1 WHERE voucher_id = $1", [v.voucher_id]);
-      await audit(tx, `customer:${me.customer_id}`, "voucher.redeemed", "voucher", v.voucher_id, { redemptionId: rid, points: v.points_cost });
-      return {
-        redemptionId: rid,
-        code,
-        voucher: displayLabel(v.name),
-        kind: v.kind,
-        points: v.points_cost,
-        balance: bal.balance - v.points_cost,
-        message: v.kind === "ride_discount" ? "M\xE3 \u0111\xE3 g\u1EEDi sang TTAP v\xE0 t\u1EF1 \xE1p cho chuy\u1EBFn ti\u1EBFp theo." : "\u0110\u01B0a m\xE3 n\xE0y cho \u0111\u01A1n v\u1ECB t\xE0i tr\u1EE3 khi s\u1EED d\u1EE5ng."
-      };
+      if (v.quantity_left !== null) await tx.query('UPDATE reloop.voucher SET quantity_left = quantity_left - 1 WHERE voucher_id = $1', [v.voucher_id]);
+      await audit(tx, `customer:${me.customer_id}`, 'voucher.redeemed', 'voucher', v.voucher_id, { redemptionId: rid, points: v.points_cost });
+      return { redemptionId: rid, code, voucher: displayLabel(v.name), kind: v.kind, points: v.points_cost, balance: bal.balance - v.points_cost,
+        message: v.kind === 'ride_discount' ? 'Mã đã có trong TTAP. Khi đặt xe, ứng dụng tự chọn mã phù hợp giảm nhiều nhất. Bạn có thể đổi hoặc bỏ mã.' : 'Đưa mã này cho đơn vị tài trợ khi sử dụng.' };
     });
     reply.code(201);
     return out;
@@ -3353,7 +3433,7 @@ async function reloopCustomerRoutes(app, { db, notify, veo }) {
       const ver = await configVersion(tx);
       const s = await one(tx, `
         INSERT INTO reloop.battery_submission (code, customer_id, status, safety_confirmed, safety_confirmed_at, estimated_grams, estimated_points, config_version)
-        VALUES ('S-' || to_char(now() AT TIME ZONE 'Asia/Ho_Chi_Minh', 'MMDD') || '-' || lpad(nextval('reloop.submission_code_seq')::text, 4, '0'),
+        VALUES ('S-' || to_char(now() AT TIME ZONE 'Asia/Ho_Chi_Minh', 'MMDD') || '-' || reloop.code_suffix(nextval('reloop.submission_code_seq')),
                 $1, 'draft', true, now(), $2, $3, $4)
         RETURNING submission_id, code`, [me.customer_id, ev.estimatedGrams, ev.estimatedPoints, ver]);
       for (const it of ev.items) {
@@ -3894,7 +3974,7 @@ async function reloopDriverRoutes(app, { db, notify }) {
     const r = await one(
       db,
       `INSERT INTO reloop.bag_request (code, driver_id, quantity, point_id, note)
-      VALUES ('YC-' || lpad(nextval('reloop.bag_request_seq')::text, 4, '0'), $1, $2, $3, $4) RETURNING request_id`,
+      VALUES ('YC-' || reloop.code_suffix(nextval('reloop.bag_request_seq')), $1, $2, $3, $4) RETURNING request_id`,
       [me.driver_id, body.quantity, body.pointId, body.note?.trim() || null]
     );
     await audit(db, `driver:${me.driver_id}`, "bag_request.created", "bag_request", r.request_id, { quantity: body.quantity, pointId: body.pointId });
@@ -4009,7 +4089,7 @@ async function reloopDriverRoutes(app, { db, notify }) {
           const ex = await one(tx, `SELECT alert_id FROM reloop.fraud_alert WHERE rule = 'false_declaration' AND subject_type = 'customer' AND subject_id = $1 AND status = 'open'`, [s.customer_id]);
           if (!ex) await tx.query(
             `INSERT INTO reloop.fraud_alert (code, rule, subject_type, subject_id, score, evidence, submission_ids)
-            VALUES ('GL-' || lpad(nextval('reloop.fraud_code_seq')::text, 4, '0'), 'false_declaration', 'customer', $1, $2, $3, $4)`,
+            VALUES ('GL-' || reloop.code_suffix(nextval('reloop.fraud_code_seq')), 'false_declaration', 'customer', $1, $2, $3, $4)`,
             [s.customer_id, Math.min(100, 50 + n.n * 10), JSON.stringify({ title: "Khai b\xE1o sai nhi\u1EC1u l\u1EA7n", count: n.n, days: 30 }), [id]]
           );
         }
@@ -4411,11 +4491,12 @@ async function reloopAdminRoutes(app, { db, notify, veo }) {
       throw conflict("quiz_below_pass", `T\xE0i x\u1EBF m\u1EDBi \u0111\xFAng ${score} c\xE2u, c\u1EA7n \xEDt nh\u1EA5t ${cfg.quiz_pass_score}/${p.quiz_total ?? QUIZ.length} m\u1EDBi duy\u1EC7t \u0111\u01B0\u1EE3c. H\xE3y t\u1EEB ch\u1ED1i \u0111\u1EC3 t\xE0i x\u1EBF l\xE0m l\u1EA1i.`);
     }
     if (decision === "reject" && (note?.trim().length ?? 0) < 3) throw unprocessable("note_required", "H\xE3y ghi l\xFD do t\u1EEB ch\u1ED1i \u0111\u1EC3 t\xE0i x\u1EBF bi\u1EBFt c\u1EA7n l\xE0m g\xEC");
-    await db.query(
+    const reviewed = await db.query(
       `UPDATE reloop.driver_program SET status = $2, reviewed_by = $3, reviewed_at = now(), updated_at = now(), review_note = $5,
-        cert_expires_at = CASE WHEN $2 = 'active' THEN now() + make_interval(days => $4) END WHERE driver_id = $1`,
+        cert_expires_at = CASE WHEN $2 = 'active' THEN now() + make_interval(days => $4) END WHERE driver_id = $1 AND status = 'pending_review'`,
       [driverId, decision === "approve" ? "active" : "rejected", admin.admin_id, cfg.cert_valid_days, decision === "reject" ? note.trim() : null]
     );
+    if (!reviewed.rowCount) throw conflict("not_pending", "Hồ sơ không còn ở trạng thái chờ duyệt");
     await audit(db, `admin:${admin.admin_id}`, `driver.${decision === "approve" ? "approved" : "rejected"}`, "driver_program", driverId, { note, score }, admin.admin_id);
     await notify(
       p.external_driver_id,
@@ -4764,7 +4845,7 @@ async function reloopAdminRoutes(app, { db, notify, veo }) {
   app.post("/admin/collector/orders/:id/collect", async (req) => {
     const me = await requireAdmin(req, db, { collector: "only" });
     const { id } = z16.object({ id: z16.uuid() }).parse(req.params);
-    const b = z16.object({ binQr: z16.string().trim().min(3), removedKg: z16.number().min(0).max(1e3) }).parse(req.body);
+    const b = z16.object({ binQr: z16.string().trim().min(3), removedKg: z16.number().min(0.001, "Nhập khối lượng thu gom từ 0,001 kg").max(1e3) }).parse(req.body);
     await withTx(db, async (tx) => {
       const o = await one(tx, `SELECT o.*, b.qr_code, b.fill_grams, c.name AS collector_name FROM reloop.collection_order o JOIN reloop.bin b USING (bin_id)
         JOIN reloop.collector c USING (collector_id) WHERE o.order_id = $1 AND o.collector_id = $2 FOR UPDATE OF o, b`, [id, me.collector_id]);
@@ -4786,7 +4867,7 @@ async function reloopAdminRoutes(app, { db, notify, veo }) {
   app.post("/admin/bins/:id/cleanings", async (req, reply) => {
     const admin = await requireAdmin(req, db);
     const { id } = z16.object({ id: z16.string() }).parse(req.params);
-    const b = z16.object({ removedKg: z16.number().min(0).max(1e3), collector: z16.string().max(120).optional() }).parse(req.body);
+    const b = z16.object({ removedKg: z16.number().min(0.001, "Nhập khối lượng thu gom từ 0,001 kg").max(1e3), collector: z16.string().max(120).optional() }).parse(req.body);
     const out = await withTx(db, async (tx) => {
       const bin = await one(tx, "SELECT * FROM reloop.bin WHERE bin_id = $1 FOR UPDATE", [id]);
       if (!bin) throw notFound("Kh\xF4ng c\xF3 th\xF9ng");
@@ -4834,7 +4915,7 @@ async function reloopAdminRoutes(app, { db, notify, veo }) {
     const admin = await requireAdmin(req, db);
     const body = configSchema.parse(req.body);
     const merged = { ...await getConfig(db), ...body };
-    if (merged.weigh_review_pct < merged.weigh_match_pct) throw unprocessable("invalid_threshold", 'Ng\u01B0\u1EE1ng "ch\u1EDD xem x\xE9t" ph\u1EA3i l\u1EDBn h\u01A1n ng\u01B0\u1EE1ng "kh\u1EDBp"');
+    if (merged.weigh_review_pct <= merged.weigh_match_pct) throw unprocessable("invalid_threshold", 'Ng\u01B0\u1EE1ng "ch\u1EDD xem x\xE9t" ph\u1EA3i l\u1EDBn h\u01A1n ng\u01B0\u1EE1ng "kh\u1EDBp"');
     const v = await withTx(db, async (tx) => {
       for (const [k, val] of Object.entries(body)) await tx.query(`INSERT INTO reloop.config (key, value, updated_at) VALUES ($1,$2,now()) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`, [k, JSON.stringify(val)]);
       const n = await one(tx, "SELECT coalesce(max(version),0)::int + 1 AS v FROM reloop.config_version");
@@ -4869,54 +4950,40 @@ async function reloopAdminRoutes(app, { db, notify, veo }) {
     });
     return { id, ...r };
   });
-  app.get("/admin/vouchers", async (req) => {
+  app.get('/admin/vouchers', async (req) => {
     await requireAdmin(req, db);
-    const rows = await many(db, `SELECT v.*, count(r.*)::int AS redeemed, count(r.*) FILTER (WHERE r.used_at IS NOT NULL)::int AS used,
+    const rows = await many(db, `SELECT v.*, CASE WHEN v.valid_to < (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date THEN 'expired'
+        WHEN v.quantity_left = 0 THEN 'sold_out' ELSE v.status END AS effective_status, count(r.*)::int AS redeemed, count(r.*) FILTER (WHERE r.used_at IS NOT NULL)::int AS used,
         count(r.*) FILTER (WHERE r.created_at >= date_trunc('month', now()))::int AS month_redeemed
       FROM reloop.voucher v LEFT JOIN reloop.voucher_redemption r USING (voucher_id) GROUP BY v.voucher_id ORDER BY v.status, v.valid_to`);
     const pts = await one(db, `SELECT coalesce(-sum(delta),0)::int AS p FROM reloop.point_entry WHERE kind = 'redeem'`);
     return {
-      stats: {
-        open: rows.filter((v) => v.status === "open" && new Date(v.valid_to) >= /* @__PURE__ */ new Date()).length,
-        monthRedeemed: rows.reduce((a, v) => a + v.month_redeemed, 0),
-        redeemed: rows.reduce((a, v) => a + v.redeemed, 0),
-        used: rows.reduce((a, v) => a + v.used, 0),
-        pointsRedeemed: pts.p
-      },
-      vouchers: rows.map((v) => ({
-        id: v.voucher_id,
-        name: displayLabel(v.name),
-        sponsor: displaySponsor(v.voucher_id, v.sponsor),
-        kind: v.kind,
-        pointsCost: v.points_cost,
-        valueVnd: v.value_vnd,
-        quantityTotal: v.quantity_total,
-        quantityLeft: v.quantity_left,
-        redeemed: v.redeemed,
-        used: v.used,
-        validTo: v.valid_to,
-        conditions: displayLabel(v.conditions),
-        status: new Date(v.valid_to) < new Date((/* @__PURE__ */ new Date()).toDateString()) ? "expired" : v.quantity_left === 0 ? "sold_out" : v.status
-      }))
+      stats: { open: rows.filter((v) => v.effective_status === 'open').length, monthRedeemed: rows.reduce((a, v) => a + v.month_redeemed, 0),
+        redeemed: rows.reduce((a, v) => a + v.redeemed, 0), used: rows.reduce((a, v) => a + v.used, 0), pointsRedeemed: pts.p },
+      vouchers: rows.map((v) => ({ id: v.voucher_id, name: displayLabel(v.name), sponsor: displaySponsor(v.voucher_id, v.sponsor), kind: v.kind, pointsCost: v.points_cost, valueVnd: v.value_vnd,
+        quantityTotal: v.quantity_total, quantityLeft: v.quantity_left, redeemed: v.redeemed, used: v.used, validTo: v.valid_to, conditions: displayLabel(v.conditions),
+        status: v.effective_status, vehicleScope: v.vehicle_scope, discountPct: v.discount_pct }))
     };
   });
-  app.post("/admin/vouchers", async (req, reply) => {
+  app.post('/admin/vouchers', async (req, reply) => {
     const admin = await requireAdmin(req, db);
     const v = z16.object({
-      name: z16.string().min(3).max(120),
-      sponsor: z16.string().min(2).max(80),
-      kind: z16.enum(["ride_discount", "partner"]),
-      pointsCost: z16.number().int().min(1).max(1e6),
-      valueVnd: z16.number().int().min(0).max(1e7),
-      quantity: z16.number().int().min(1).max(1e6).nullable(),
-      validTo: z16.iso.date(),
-      conditions: z16.string().max(300).optional()
+      name: z16.string().min(3).max(120), sponsor: z16.string().min(2).max(80), kind: z16.enum(['ride_discount', 'partner']),
+      pointsCost: z16.number().int().min(1).max(1_000_000), valueVnd: z16.number().int().min(0).max(10_000_000),
+      vehicleScope: z16.enum(['all', 'bike', 'car']).default('all'),
+      discountPct: z16.number().int().min(1).max(100).nullable().default(null),
+      quantity: z16.number().int().min(1).max(1_000_000).nullable(), validTo: z16.iso.date(), conditions: z16.string().max(300).optional()
     }).parse(req.body);
-    if (new Date(v.validTo) < new Date((/* @__PURE__ */ new Date()).toDateString())) throw unprocessable("invalid_date", "H\u1EA1n d\xF9ng ph\u1EA3i t\u1EEB h\xF4m nay tr\u1EDF \u0111i");
+    if (v.kind === 'ride_discount' && v.valueVnd <= 0)
+      throw unprocessable('invalid_discount', 'Giá trị giảm hoặc mức trần phải lớn hơn 0 đồng.');
+    if (v.kind === 'partner' && (v.discountPct !== null || v.vehicleScope !== 'all'))
+      throw unprocessable('invalid_discount', 'Loại xe và tỷ lệ giảm chỉ dành cho voucher chuyến xe.');
+    const valid = await one(db, `SELECT $1::date >= (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date AS ok`, [v.validTo]);
+    if (!valid?.ok) throw unprocessable('invalid_date', 'Hạn dùng phải từ hôm nay trở đi');
     const id = `V-${randomUUID6().slice(0, 6).toUpperCase()}`;
-    await db.query(`INSERT INTO reloop.voucher (voucher_id, name, sponsor, kind, points_cost, value_vnd, quantity_total, quantity_left, valid_to, conditions)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$7,$8,$9)`, [id, v.name, v.sponsor, v.kind, v.pointsCost, v.valueVnd, v.quantity, v.validTo, v.conditions ?? null]);
-    await audit(db, `admin:${admin.admin_id}`, "voucher.imported", "voucher", id, { name: v.name, quantity: v.quantity }, admin.admin_id);
+    await db.query(`INSERT INTO reloop.voucher (voucher_id, name, sponsor, kind, points_cost, value_vnd, quantity_total, quantity_left, valid_to, conditions, vehicle_scope, discount_pct)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$7,$8,$9,$10,$11)`, [id, v.name, v.sponsor, v.kind, v.pointsCost, v.valueVnd, v.quantity, v.validTo, v.conditions ?? null, v.vehicleScope, v.discountPct]);
+    await audit(db, `admin:${admin.admin_id}`, 'voucher.imported', 'voucher', id, { name: v.name, quantity: v.quantity }, admin.admin_id);
     reply.code(201);
     return { id, ...v };
   });
@@ -5223,11 +5290,20 @@ async function reloopIntegrationRoutes(app, { db, notify }) {
     });
     return { ok: true };
   });
-  app.post("/trips/no-eligible-driver", async (req) => {
+  app.post('/trips/no-eligible-driver', async (req) => {
     const body = z17.object({ externalTripId: z17.string(), reason: z17.string().max(160).optional() }).parse(req.body);
-    const reason = body.reason ?? "Kh\xF4ng c\xF3 t\xE0i x\u1EBF ReLoop \u0111ang nh\u1EADn pin g\u1EA7n b\u1EA1n";
-    const held = await holdSubmission(db, body.externalTripId, reason, "partner:veo");
+    const reason = body.reason ?? 'Không có tài xế ReLoop đang nhận pin gần bạn';
+    const held = await holdSubmission(db, body.externalTripId, reason, 'partner:veo');
     if (held) await notifyHeld(held, reason);
+    else {
+      // Trả lại kết quả khi mất phản hồi đầu tiên, không gửi thông báo lần hai.
+      const previous = await one(db, `SELECT submission_id AS id, code FROM reloop.battery_submission
+        WHERE held_trip_id = $1 AND held_at IS NOT NULL ORDER BY held_at DESC LIMIT 1`, [body.externalTripId]);
+      if (previous) return { ok: true, saved: true, submission: previous };
+      const cancelled = await one(db, `SELECT s.submission_id FROM reloop.battery_submission s
+        JOIN reloop.trip t ON t.trip_id = s.trip_id WHERE t.external_trip_id = $1 AND s.status = 'cancelled'`, [body.externalTripId]);
+      if (cancelled) return { ok: true, saved: false, releasedId: cancelled.submission_id };
+    }
     return { ok: true, saved: !!held, submission: held ? { id: held.submissionId, code: held.code, totalCount: held.totalCount } : null };
   });
   app.post("/trips/cancelled", async (req) => {
@@ -5272,10 +5348,12 @@ async function reloopIntegrationRoutes(app, { db, notify }) {
       waitingPickup: w.n
     };
   }
-  app.get("/trips/:externalTripId/battery", async (req) => {
+  app.get('/trips/:externalTripId/battery', async (req) => {
     const { externalTripId } = z17.object({ externalTripId: z17.string() }).parse(req.params);
-    const s = await loadSubmission(db, `t.external_trip_id = $1 AND s.status IN ('waiting_driver','picked_up','rejected')`, [externalTripId]);
+    const s = await loadSubmission(db, `t.external_trip_id = $1`, [externalTripId]);
+    if (s?.status === 'cancelled') return { hasBattery: false, releasedId: s.id };
     if (s) return { hasBattery: true, submission: s };
+    // Tài xế chuyến này trả lượt gửi về "Chờ ghép" (vd. hết túi): báo để app khách hiện rõ
     const h = await one(db, `SELECT submission_id, code, held_reason, held_at FROM reloop.battery_submission WHERE held_trip_id = $1 AND status IN ('held','draft')
       ORDER BY held_at DESC LIMIT 1`, [externalTripId]);
     return { hasBattery: false, held: h ? { submissionId: h.submission_id, code: h.code, reason: h.held_reason, at: h.held_at } : null };
@@ -5440,5 +5518,6 @@ async function create(db) {
 }
 export {
   create,
-  initialize
+  initialize,
+  migrate
 };

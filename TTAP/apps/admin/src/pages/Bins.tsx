@@ -146,11 +146,11 @@ function CleanModal({ b, onClose, onDone }: { b: Bin; onClose: () => void; onDon
     <Modal title={`Xác nhận đã dọn ${b.name}`} onClose={onClose}>
       <p className="muted">Mức đầy về 0% và thùng hiện lại trong gợi ý. Số cân gửi trễ của lệnh trước lúc dọn sẽ bị bỏ qua (NFR-11).</p>
       <div className="grid2">
-        <Field label="Khối lượng thu (kg)"><input className="input" type="number" step="0.1" value={removed} onChange={(e) => setRemoved(e.target.value)} /></Field>
+        <Field label="Khối lượng thu (kg)"><input className="input" type="number" min="0.001" max="1000" step="0.001" required value={removed} onChange={(e) => setRemoved(e.target.value)} /></Field>
         <Field label="Đơn vị thu gom"><input className="input" value={collector} onChange={(e) => setCollector(e.target.value)} placeholder="VD: URENCO" /></Field>
       </div>
       <Err e={a.err} />
-      <button className="btn" disabled={a.busy} onClick={() => a.run(() => api('POST', `/bins/${b.binId}/cleanings`, { removedKg: Number(removed), collector: collector || undefined })).then((r) => r && onDone())}>Xác nhận đã dọn</button>
+      <button className="btn" disabled={a.busy || !(Number(removed) >= 0.001 && Number(removed) <= 1000)} onClick={() => a.run(() => api('POST', `/bins/${b.binId}/cleanings`, { removedKg: Number(removed), collector: collector || undefined })).then((r) => r && onDone())}>Xác nhận đã dọn</button>
     </Modal>
   );
 }
