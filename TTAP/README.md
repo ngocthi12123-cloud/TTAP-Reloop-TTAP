@@ -1,5 +1,7 @@
 # TTAP 3.2.1 + ReLoop Battery
 
+> **Lưu ý:** đây là mã nguồn bản chạy trên máy (Windows, PostgreSQL trên laptop, Expo Go). Bản web đang chạy trên Render có thêm phần máy chủ web và đăng ký tài khoản, xem [README ngoài cùng kho](../README.md).
+
 Trên Windows, [xem hướng dẫn cài mới](../DOC-TRUOC.txt). Chạy `CAI-MOI.cmd` ở thư mục ngoài cùng một lần. Mở cả hai app bằng `MO-TTAP.cmd`. Dùng `TAO-LOI-TAT.cmd` nếu muốn có lối tắt riêng trên Desktop.
 
 [Bài diễn tập và tài khoản](HUONG-DAN-CHAY.md) · [Ví và trả trước](VI-VA-QR.txt) · [Mã để in](docs/QR/ReLoop-QR.pdf)

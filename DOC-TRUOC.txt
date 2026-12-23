@@ -1,5 +1,9 @@
 ﻿TTAP 3.2.1  |  BẢN CÀI RIÊNG CHO WINDOWS VÀ EXPO GO
 
+Tệp này hướng dẫn BẢN CHẠY TRÊN MÁY (PostgreSQL trên laptop + Expo Go).
+Bản web đang chạy không cần cài đặt và không có tài khoản mẫu:
+https://ttap-reloop-ttap.onrender.com/khach và /tai-xe. Xem README.md.
+
 1. CÀI LẦN ĐẦU
 
 • Dừng bản cũ sau khi hoàn thành chuyến và lượt cân. Nhập Q rồi Enter
